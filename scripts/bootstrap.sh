@@ -6,5 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-"$SCRIPT_DIR/fetch-wordpress-core.sh"
-"$SCRIPT_DIR/fetch-phpunit.sh"
+# These scripts are committed mode 644, so a fresh checkout cannot exec them
+# directly; run them through bash so CI does not die on Permission denied.
+bash "$SCRIPT_DIR/fetch-wordpress-core.sh"
+bash "$SCRIPT_DIR/fetch-phpunit.sh"

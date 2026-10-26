@@ -3,9 +3,9 @@ name: PHP Composer
 on:
   workflow_dispatch:
   push:
-    branches: [ "v2", "v3" ]
+    branches: [ "v2", "v3", "main" ]
   pull_request:
-    branches: [ "v2", "v3" ]
+    branches: [ "v2", "v3", "main" ]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
         coverage: none
 
     - name: Fetch pinned test dependencies
-      run: ./scripts/bootstrap.sh
+      run: bash ./scripts/bootstrap.sh
 
     - name: Run Tests
       run: ./tests/tools/phpunit.phar tests/

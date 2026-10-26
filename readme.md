@@ -76,7 +76,7 @@ WordPress 6.4.1 core files used by the pg4wp bootstrap, and PHPUnit 10.4.2.
 They are not committed. From a clean checkout:
 
 ```sh
-./scripts/bootstrap.sh
+bash scripts/bootstrap.sh
 ./tests/tools/phpunit.phar tests/
 ```
 

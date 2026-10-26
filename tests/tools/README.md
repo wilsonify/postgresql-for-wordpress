@@ -4,7 +4,7 @@
 Run `scripts/bootstrap.sh` from the repository root before the test suite:
 
 ```sh
-./scripts/bootstrap.sh
+bash scripts/bootstrap.sh
 ./tests/tools/phpunit.phar tests/
 ```
 
