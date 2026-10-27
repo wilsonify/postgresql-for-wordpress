@@ -19,8 +19,8 @@ installation's own `wp-includes/` directory in production; the fetched copy is
 strictly for running this repository's tests.
 
 To update WordPress, change `WORDPRESS_VERSION` and the checksums in
-`scripts/versions.sh`, then run `scripts/bootstrap.sh` and the test suite. Do not
-edit files under `wp-includes/` directly. To update PHPUnit, change
+`scripts/versions.sh`, then run `bash scripts/bootstrap.sh` and the test suite.
+Do not edit files under `wp-includes/` directly. To update PHPUnit, change
 `PHPUNIT_VERSION` and `PHPUNIT_SHA256` in the same file.
 
 The WordPress GPLv2 text is available at
