@@ -489,6 +489,39 @@ return [
         'expect_pg_row_count_min' => 1,
     ],
     [
+        'name' => 'select_aggregate_with_joined_expression',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_agg',
+            'CREATE TABLE wp_test_agg (n int NOT NULL, other int NOT NULL)',
+            'INSERT INTO wp_test_agg (n, other) VALUES (1, 5), (2, 7)',
+        ],
+        'sql' => 'SELECT SUM(n) + COALESCE( SUM(n), 0 ) AS gross, COALESCE(other, 0) AS other FROM wp_test_agg',
+        'compare' => false,
+        'allow_mysql_error' => true,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'select_count_alias_with_sum',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_agg2',
+            'CREATE TABLE wp_test_agg2 (n int NOT NULL)',
+            'INSERT INTO wp_test_agg2 (n) VALUES (1), (2)',
+        ],
+        'sql' => 'SELECT COUNT(*), SUM(n) AS total, COALESCE(SUM(n), 0) AS c FROM wp_test_agg2',
+    ],
+    [
+        'name' => 'select_case_exists_numeric',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_case',
+            'DROP TABLE IF EXISTS wp_test_case_other',
+            'CREATE TABLE wp_test_case (id int NOT NULL, grp varchar(10) NULL)',
+            'CREATE TABLE wp_test_case_other (id int NOT NULL)',
+            "INSERT INTO wp_test_case (id, grp) VALUES (1, 'a'), (2, 'a'), (3, 'b')",
+            'INSERT INTO wp_test_case_other (id) VALUES (3)',
+        ],
+        'sql' => "SELECT SUM( CASE WHEN ( CASE WHEN t.grp = 'a' THEN 1 WHEN t.grp IS NULL THEN 0 ELSE EXISTS ( SELECT 1 FROM wp_test_case_other o WHERE o.id = t.id ) END ) THEN 1 END ) AS orders_count FROM wp_test_case t",
+    ],
+    [
         'name' => 'select_single_quoted_aliases',
         'setup' => [
             'DROP TABLE IF EXISTS wp_test_alias',

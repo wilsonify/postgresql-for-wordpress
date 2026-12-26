@@ -219,17 +219,9 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         $sql = $this->convertToPostgresLimitSyntax($sql);
         $sql = $this->ensureGroupByOrAggregate($sql);
 
-        // Add aliases to COUNT() columns followed by a comma. WordPress sometimes
-        // depends on the numeric position, but plugins can also use the alias.
-        $matches = [];
-        if (preg_match_all('/COUNT[^C]+\),/i', $sql, $matches)) {
-            foreach ($matches[0] as $num => $one) {
-                $sub = substr($one, 0, -1);
-                if (false === stripos($sub, ' AS ')) {
-                    $sql = str_replace($sub, $sub . ' AS count' . $num, $sql);
-                }
-            }
-        }
+        $sql = $this->addAliasesToUnnamedCountColumns($sql);
+        $sql = $this->rewriteCaseExistsToInteger($sql);
+        $sql = $this->rewriteCaseWhenNumericConditions($sql);
 
         $sql = str_replace(
             [
@@ -494,6 +486,126 @@ class SelectSQLRewriter extends AbstractSQLRewriter
     /**
      * Translate MySQL integer booleans (WHERE 0, AND 0, ...) into PostgreSQL literals.
      */
+    /**
+     * Add numeric aliases (count0, count1, ...) only to top-level SELECT
+     * expressions that are an unaliased COUNT(...). Older code used a broad
+     * regex that could span subqueries and corrupt unrelated aggregate columns.
+     */
+    private function addAliasesToUnnamedCountColumns(string $sql): string
+    {
+        $selectStart = stripos($sql, 'SELECT');
+        if ($selectStart === false) {
+            return $sql;
+        }
+        $fromPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'FROM', $selectStart + 6);
+        if ($fromPos === null) {
+            return $sql;
+        }
+        $selectList = substr($sql, $selectStart + 6, $fromPos - $selectStart - 6);
+        $leadingSelect = substr($selectList, 0, strspn($selectList, " \t\n\r"));
+        $trailingSelect = substr($selectList, strlen(rtrim($selectList)));
+        $items = SQLRewriteUtils::splitTopLevel(trim($selectList), ',');
+        $changed = false;
+        $countIndex = 0;
+        $lastIndex = count($items) - 1;
+        foreach ($items as $i => $item) {
+            $raw = trim($item);
+            if ($i >= $lastIndex) {
+                continue;
+            }
+            if (!preg_match('/^COUNT\s*\(/i', $raw) || preg_match('/\s+AS\s+/i', $raw)) {
+                continue;
+            }
+            if (!preg_match('/\)\s*$/', $raw)) {
+                continue;
+            }
+            $items[$i] = $raw . ' AS count' . $countIndex;
+            $countIndex++;
+            $changed = true;
+        }
+        if (!$changed) {
+            return $sql;
+        }
+        $newSelectList = $leadingSelect . implode(', ', array_map('trim', $items)) . $trailingSelect;
+        return substr_replace($sql, $newSelectList, $selectStart + 6, $fromPos - $selectStart - 6);
+    }
+
+    /**
+     * MySQL EXISTS(...) returns 0 or 1 and can be used as a CASE result value.
+     * PostgreSQL EXISTS returns boolean, so convert it where it is returned from
+     * a THEN/ELSE branch.
+     */
+    private function rewriteCaseExistsToInteger(string $sql): string
+    {
+        return preg_replace_callback(
+            '/\b(THEN|ELSE)(\s+)EXISTS\s*((\((?:[^()]++|(?3))*\)))/i',
+            function (array $m) {
+                return $m[1] . $m[2] . '(CASE WHEN EXISTS' . $m[3] . ' THEN 1 ELSE 0 END)';
+            },
+            $sql
+        );
+    }
+
+    /**
+     * MySQL allows an integer expression (for example a nested CASE returning
+     * 1/0) as a CASE WHEN condition. PostgreSQL requires a boolean condition.
+     */
+    private function rewriteCaseWhenNumericConditions(string $sql): string
+    {
+        $offset = 0;
+        while (preg_match('/\bCASE\s+WHEN\s*\(/i', $sql, $m, PREG_OFFSET_CAPTURE, $offset)) {
+            $open = $m[0][1] + strlen($m[0][0]) - 1;
+            $depth = 0;
+            $quote = null;
+            $len = strlen($sql);
+            $close = null;
+            for ($i = $open; $i < $len; $i++) {
+                $char = $sql[$i];
+                if ($quote !== null) {
+                    if ($char === $quote) {
+                        if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                            $i++;
+                            continue;
+                        }
+                        $quote = null;
+                    }
+                    continue;
+                }
+                if ($char === "'" || $char === '"' || $char === '`') {
+                    $quote = $char;
+                    continue;
+                }
+                if ($char === '(') {
+                    $depth++;
+                } elseif ($char === ')') {
+                    $depth--;
+                    if ($depth === 0) {
+                        $close = $i;
+                        break;
+                    }
+                }
+            }
+            if ($close === null) {
+                $offset = $open + 1;
+                continue;
+            }
+            $after = ltrim(substr($sql, $close + 1));
+            if (!preg_match('/^THEN\b/i', $after)) {
+                $offset = $close + 1;
+                continue;
+            }
+            $inner = substr($sql, $open + 1, $close - $open - 1);
+            if (!preg_match('/^\s*CASE\b/i', $inner)) {
+                $offset = $close + 1;
+                continue;
+            }
+            $replacement = '(' . trim($inner) . ' <> 0)';
+            $sql = substr($sql, 0, $open) . $replacement . substr($sql, $close + 1);
+            $offset = $open + strlen($replacement);
+        }
+        return $sql;
+    }
+
     private function rewriteIntegerBooleans(string $sql): string
     {
         $pattern_after_where = '(?:\s*$|\s+(GROUP|HAVING|ORDER|LIMIT|PROCEDURE|INTO|FOR|LOCK))';
@@ -680,36 +792,78 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         if ($this->findTopLevelKeyword($sql, 'GROUP BY') !== false || strpos($sql, '@@') !== false) {
             return $sql;
         }
-        $selectClause = trim(substr($sql, $selectStart + 6, $fromPos - $selectStart - 6));
+        $rawSelectClause = substr($sql, $selectStart + 6, $fromPos - $selectStart - 6);
+        $leadingSelect = substr($rawSelectClause, 0, strspn($rawSelectClause, " \t\n\r"));
+        $trailingSelect = substr($rawSelectClause, strlen(rtrim($rawSelectClause)));
+        $selectClause = trim($rawSelectClause);
         if (stripos($selectClause, 'DISTINCT') === 0) {
             return $sql;
         }
         $columns = array_map('trim', SQLRewriteUtils::splitTopLevel($selectClause, ','));
         $aggregateColumns = [];
         $nonAggregateColumns = [];
+        $aggregateColumns = [];
+        $plainNonAggregateColumns = [];
+        $expressionNonAggregateColumns = [];
         foreach ($columns as $col) {
-            if (preg_match('/^(COUNT|SUM|AVG|MIN|MAX)\s*\(/i', $col)) {
-                $aggregateColumns[] = $col;
-            } elseif ($col === '' || $col === '*') {
+            if ($col === '' || $col === '*') {
                 continue;
+            }
+            if (preg_match('/\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i', $col)) {
+                $aggregateColumns[] = $col;
+                continue;
+            }
+            $expr = preg_replace('/\s+AS\s+[a-zA-Z0-9_`"\']+\s*$/i', '', trim($col));
+            $expr = preg_replace('/\s+[a-zA-Z0-9_`"\']+\s*$/', '', $expr);
+            $expr = trim($expr);
+            if (preg_match('/^[a-zA-Z0-9_.`"]+$/', $expr)) {
+                $plainNonAggregateColumns[] = $expr;
             } else {
-                $nonAggregateColumns[] = $col;
+                $expressionNonAggregateColumns[] = $col;
             }
         }
-        if (empty($aggregateColumns) || empty($nonAggregateColumns)) {
+        if (empty($aggregateColumns) || (empty($plainNonAggregateColumns) && empty($expressionNonAggregateColumns))) {
             return $sql;
         }
 
-        // Group by the non-aggregate expressions, without aliases.
+        // Expressions such as COALESCE(subquery_column, 0) are representative
+        // values from a joined row, not grouping keys. Wrap them in MAX() so the
+        // query stays one aggregate row instead of adding a GROUP BY that would
+        // change the result cardinality.
+        if (!empty($expressionNonAggregateColumns)) {
+            $wrappedItems = [];
+            foreach ($columns as $col) {
+                $trimmed = trim($col);
+                if (in_array($col, $expressionNonAggregateColumns, true)) {
+                    $alias = null;
+                    $base = $trimmed;
+                    if (preg_match('/^(.*?)\s+AS\s+([a-zA-Z0-9_`"\']+)\s*$/is', $trimmed, $am)) {
+                        $base = trim($am[1]);
+                        $alias = trim($am[2], '`"\'');
+                    }
+                    $wrapped = 'MAX(' . $base . ')';
+                    if ($alias !== null) {
+                        $wrapped .= ' AS "' . $alias . '"';
+                    }
+                    $wrappedItems[] = $wrapped;
+                } else {
+                    $wrappedItems[] = $col;
+                }
+            }
+            $newSelectList = $leadingSelect . implode(', ', array_map('trim', $wrappedItems)) . $trailingSelect;
+            $sql = substr_replace($sql, $newSelectList, $selectStart + 6, $fromPos - $selectStart - 6);
+        }
+
+        if (empty($plainNonAggregateColumns)) {
+            return $sql;
+        }
+
+        // Group by plain non-aggregate columns, without aliases (legacy WordPress
+        // compatibility for SELECT COUNT(...), username FROM users).
         $groupColumns = [];
-        foreach ($nonAggregateColumns as $col) {
+        foreach ($plainNonAggregateColumns as $col) {
             $expr = preg_replace('/\s+AS\s+[a-zA-Z0-9_`"]+\s*$/i', '', $col);
             $expr = preg_replace('/\s+[a-zA-Z0-9_`"]+\s*$/', '', $expr);
-            if (strpos($expr, '(') !== false) {
-                // Expressions with functions are left to the caller; grouping by
-                // the whole expression is the safest fallback.
-                $expr = $col;
-            }
             $groupColumns[] = trim($expr);
         }
         if (empty($groupColumns)) {
