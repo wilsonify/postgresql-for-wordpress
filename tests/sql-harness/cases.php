@@ -1,0 +1,425 @@
+<?php
+
+$itemsSetup = [
+    "DROP TABLE IF EXISTS wp_test_items",
+    "CREATE TABLE wp_test_items (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, sku varchar(32) NOT NULL, price decimal(10,2) NOT NULL DEFAULT 0.00, active tinyint(1) NOT NULL DEFAULT 1, notes longtext, created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id), UNIQUE KEY sku_unique (sku), KEY active_idx (active)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci",
+];
+
+return [
+    [
+        'name' => 'show_tables_like',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_alpha',
+            'CREATE TABLE wp_test_alpha (id int NOT NULL, PRIMARY KEY (id))',
+        ],
+        'sql' => "SHOW TABLES LIKE 'wp_test_%'",
+        'compare' => true,
+    ],
+    [
+        'name' => 'show_columns_fields',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_cols',
+            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id), UNIQUE KEY name_key (name))',
+        ],
+        'sql' => 'SHOW COLUMNS FROM wp_test_cols',
+        'compare' => false,
+        'expect_pg_column' => ['index' => 0, 'values' => ['id', 'name', 'created_at']],
+    ],
+    [
+        'name' => 'show_full_columns_metadata',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_cols',
+            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
+        ],
+        'sql' => 'SHOW FULL COLUMNS FROM wp_test_cols',
+        'compare' => false,
+        'expect_pg_row_count' => 3,
+    ],
+    [
+        'name' => 'describe_table',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_cols',
+            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
+        ],
+        'sql' => 'DESCRIBE wp_test_cols',
+        'compare' => false,
+        'expect_pg_column' => ['index' => 0, 'values' => ['id', 'name', 'created_at']],
+    ],
+    [
+        'name' => 'show_index',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_cols',
+            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, PRIMARY KEY (id), UNIQUE KEY name_key (name))',
+        ],
+        'sql' => "SHOW INDEX FROM wp_test_cols WHERE Key_name = 'PRIMARY'",
+        'compare' => false,
+        'expect_pg_column' => ['index' => 3, 'values' => ['PRIMARY']],
+    ],
+    [
+        'name' => 'show_variables_sql_mode',
+        'sql' => "SHOW VARIABLES LIKE 'sql_mode'",
+        'compare' => false,
+        'expect_pg_rows' => [['sql_mode', '']],
+    ],
+    [
+        'name' => 'show_variables_max_packet',
+        'sql' => "SHOW VARIABLES LIKE 'max_allowed_packet'",
+        'compare' => false,
+        'expect_pg_rows' => [['max_allowed_packet', '1073741824']],
+    ],
+    [
+        'name' => 'select_version',
+        'sql' => 'SELECT VERSION()',
+        'compare' => false,
+        'expect_pg_rows' => [['8.4.0']],
+    ],
+    [
+        'name' => 'information_schema_myisam',
+        'sql' => "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ENGINE = 'MyISAM'",
+        'compare' => true,
+    ],
+    [
+        'name' => 'create_table_mysql_options_and_types',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_items',
+        ],
+        'steps' => [
+            "CREATE TABLE wp_test_items (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, sku varchar(32) NOT NULL, price decimal(10,2) NOT NULL DEFAULT 0.00, active tinyint(1) NOT NULL DEFAULT 1, notes longtext, payload longblob, status enum('new','done') NOT NULL DEFAULT 'new', created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (id), UNIQUE KEY sku_unique (sku), KEY active_idx (active)) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci",
+            "INSERT INTO wp_test_items (sku, price, active, notes, status) VALUES ('b', 2.50, 1, 'hello', 'new'), ('a', 1.00, 0, 'world', 'done')",
+            "SELECT sku, price, active, status FROM wp_test_items ORDER BY sku DESC",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'alter_table_add_column_and_index',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_alter',
+            'CREATE TABLE wp_test_alter (id int NOT NULL, name varchar(20) NOT NULL, PRIMARY KEY (id))',
+        ],
+        'steps' => [
+            'ALTER TABLE wp_test_alter ADD COLUMN active tinyint(1) NOT NULL DEFAULT 1',
+            'ALTER TABLE wp_test_alter ADD INDEX name_idx (name)',
+            'ALTER TABLE wp_test_alter ADD UNIQUE INDEX id_name_idx (id, name)',
+            "INSERT INTO wp_test_alter (id, name, active) VALUES (1, 'one', 1)",
+            "SELECT id, name, active FROM wp_test_alter ORDER BY id",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'insert_basic_and_select',
+        'setup' => $itemsSetup,
+        'steps' => [
+            "INSERT INTO wp_test_items (sku, price, active, notes) VALUES ('one', 1.25, 1, 'note')",
+            "SELECT sku, price, active, notes FROM wp_test_items ORDER BY sku",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'insert_ignore_duplicate',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_ignore',
+            'CREATE TABLE wp_test_ignore (id int NOT NULL AUTO_INCREMENT, sku varchar(20) NOT NULL, PRIMARY KEY (id), UNIQUE KEY sku_unique (sku))',
+        ],
+        'steps' => [
+            "INSERT INTO wp_test_ignore (sku) VALUES ('a')",
+            "INSERT IGNORE INTO wp_test_ignore (sku) VALUES ('a'), ('b')",
+            'SELECT sku FROM wp_test_ignore ORDER BY sku',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'on_duplicate_key_options',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_options',
+            'CREATE TABLE wp_options (option_id bigint(20) unsigned NOT NULL AUTO_INCREMENT, option_name varchar(191) NOT NULL, option_value longtext NOT NULL, autoload varchar(20) NOT NULL, PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name))',
+        ],
+        'steps' => [
+            "INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('siteurl', 'https://one.example', 'yes') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = VALUES(autoload)",
+            "INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('siteurl', 'https://two.example', 'no') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = VALUES(autoload)",
+            "SELECT option_name, option_value, autoload FROM wp_options WHERE option_name = 'siteurl'",
+        ],
+    ],
+    [
+        'name' => 'on_duplicate_key_sessions',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_woocommerce_sessions',
+            'CREATE TABLE wp_woocommerce_sessions (session_id bigint(20) unsigned NOT NULL AUTO_INCREMENT, session_key varchar(32) NOT NULL, session_value longtext NOT NULL, session_expiry bigint(20) unsigned NOT NULL, PRIMARY KEY (session_id), UNIQUE KEY session_key (session_key))',
+        ],
+        'steps' => [
+            "INSERT INTO wp_woocommerce_sessions (session_key, session_value, session_expiry) VALUES ('abc123', 'first', 100) ON DUPLICATE KEY UPDATE session_value = VALUES(session_value), session_expiry = VALUES(session_expiry)",
+            "INSERT INTO wp_woocommerce_sessions (session_key, session_value, session_expiry) VALUES ('abc123', 'second', 200) ON DUPLICATE KEY UPDATE session_value = VALUES(session_value), session_expiry = VALUES(session_expiry)",
+            "SELECT session_key, session_value, session_expiry FROM wp_woocommerce_sessions",
+        ],
+    ],
+    [
+        'name' => 'replace_into_options',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_options',
+            'CREATE TABLE wp_options (option_id bigint(20) unsigned NOT NULL AUTO_INCREMENT, option_name varchar(191) NOT NULL, option_value longtext NOT NULL, autoload varchar(20) NOT NULL, PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name))',
+        ],
+        'steps' => [
+            "REPLACE INTO wp_options (option_name, option_value, autoload) VALUES ('blogname', 'One', 'yes')",
+            "REPLACE INTO wp_options (option_name, option_value, autoload) VALUES ('blogname', 'Two', 'no')",
+            "SELECT option_name, option_value, autoload FROM wp_options WHERE option_name = 'blogname'",
+        ],
+    ],
+    [
+        'name' => 'insert_set_syntax',
+        'setup' => $itemsSetup,
+        'steps' => [
+            "INSERT INTO wp_test_items SET sku = 'set', price = 3.50, active = 1",
+            "SELECT sku, price, active FROM wp_test_items",
+        ],
+    ],
+    [
+        'name' => 'update_order_by_limit',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_update',
+            'CREATE TABLE wp_test_update (id int NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, active tinyint(1) NOT NULL DEFAULT 1, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_update (name) VALUES ('a'), ('b'), ('c')",
+        ],
+        'steps' => [
+            'UPDATE wp_test_update SET active = 0 ORDER BY id ASC LIMIT 1',
+            'SELECT id, name, active FROM wp_test_update ORDER BY id',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'update_join_action_scheduler',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_actions',
+            'DROP TABLE IF EXISTS wp_test_claims',
+            'CREATE TABLE wp_test_actions (action_id int NOT NULL, claim_id int NOT NULL, status varchar(20) NOT NULL)',
+            'CREATE TABLE wp_test_claims (claim_id int NOT NULL, claim_status varchar(20) NOT NULL)',
+            "INSERT INTO wp_test_actions (action_id, claim_id, status) VALUES (1, 7, 'pending'), (2, 8, 'pending')",
+            "INSERT INTO wp_test_claims (claim_id, claim_status) VALUES (7, 'active'), (8, 'active')",
+        ],
+        'steps' => [
+            "UPDATE wp_test_actions a JOIN wp_test_claims c ON a.claim_id = c.claim_id SET a.status = 'failed' WHERE c.claim_id = 7",
+            'SELECT action_id, status FROM wp_test_actions ORDER BY action_id',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'update_cast_as_binary',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_sessions',
+            'CREATE TABLE wp_test_sessions (session_key varchar(32) NOT NULL, session_value longtext NOT NULL, PRIMARY KEY (session_key))',
+            "INSERT INTO wp_test_sessions (session_key, session_value) VALUES ('abc', 'old')",
+        ],
+        'steps' => [
+            "UPDATE wp_test_sessions SET session_value = 'new' WHERE CAST(session_key AS BINARY) = CAST('abc' AS BINARY)",
+            'SELECT session_key, session_value FROM wp_test_sessions',
+        ],
+    ],
+    [
+        'name' => 'delete_order_by_limit',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_delete',
+            'CREATE TABLE wp_test_delete (id int NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_delete (name) VALUES ('a'), ('b'), ('c')",
+        ],
+        'steps' => [
+            'DELETE FROM wp_test_delete ORDER BY id ASC LIMIT 1',
+            'SELECT id, name FROM wp_test_delete ORDER BY id',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_like_case_insensitive',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_str',
+            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+        ],
+        'steps' => [
+            "SELECT id, name FROM wp_test_str WHERE name LIKE 'alpha' ORDER BY id",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_regexp_rlike',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_str',
+            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+        ],
+        'steps' => [
+            "SELECT id FROM wp_test_str WHERE name REGEXP '^[A-Z]' ORDER BY id",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_order_by_field',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_str',
+            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+        ],
+        'steps' => [
+            "SELECT name FROM wp_test_str ORDER BY FIELD(name, 'Gamma123', 'Alpha', 'beta')",
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_group_concat',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_str',
+            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+        ],
+        'steps' => [
+            "SELECT GROUP_CONCAT(name ORDER BY id SEPARATOR '|') AS names FROM wp_test_str",
+        ],
+    ],
+    [
+        'name' => 'select_calc_found_rows',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_str',
+            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+        ],
+        'steps' => [
+            'SELECT SQL_CALC_FOUND_ROWS name FROM wp_test_str ORDER BY id LIMIT 1',
+            'SELECT FOUND_ROWS()',
+        ],
+        // MySQL 8.4 ignores SQL_CALC_FOUND_ROWS; pg4wp still returns the
+        // total row count for older WordPress/plugin queries that expect it.
+        'compare' => false,
+        'expect_pg_rows' => [['3']],
+    ],
+    [
+        'name' => 'select_last_insert_id',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_serial',
+            'CREATE TABLE wp_test_serial (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, PRIMARY KEY (id))',
+        ],
+        'steps' => [
+            "INSERT INTO wp_test_serial (name) VALUES ('first')",
+            'SELECT LAST_INSERT_ID()',
+        ],
+    ],
+    [
+        'name' => 'select_cast_and_convert',
+        'sql' => "SELECT CAST('12' AS SIGNED) + 1 AS n, CAST(42 AS CHAR) AS s, CONVERT('7', UNSIGNED) AS u",
+    ],
+    [
+        'name' => 'select_date_format',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_dates',
+            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2026-12-26 15:04:05')",
+        ],
+        'sql' => "SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS formatted FROM wp_test_dates",
+    ],
+    [
+        'name' => 'select_unix_timestamp',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_dates',
+            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2026-12-26 15:04:05')",
+        ],
+        'steps' => [
+            'SELECT UNIX_TIMESTAMP(created_at) FROM wp_test_dates',
+        ],
+        'compare' => false,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'select_from_unixtime',
+        'sql' => 'SELECT FROM_UNIXTIME(1700000000)',
+        'compare' => false,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'select_if_ifnull_greatest',
+        'sql' => "SELECT IF(1 = 1, 'y', 'n') AS a, IFNULL(NULL, 'fallback') AS b, GREATEST(1, 5, 3) AS c",
+    ],
+    [
+        'name' => 'select_json_functions',
+        'sql' => "SELECT JSON_UNQUOTE(JSON_EXTRACT('{\"a\":{\"b\":\"x\"}}', '$.a.b')) AS value",
+    ],
+    [
+        'name' => 'select_backticks_reserved_words',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_reserved',
+            "CREATE TABLE wp_test_reserved (`id` int NOT NULL, `order` int NOT NULL, `key` varchar(10) NOT NULL, `default` varchar(10) NOT NULL, PRIMARY KEY (`id`))",
+            "INSERT INTO wp_test_reserved (`id`, `order`, `key`, `default`) VALUES (1, 5, 'k', 'd')",
+        ],
+        'sql' => 'SELECT `order`, `key`, `default` FROM wp_test_reserved WHERE `id` = 1',
+    ],
+    [
+        'name' => 'select_sql_mode_compatibility',
+        'sql' => 'SELECT @@SESSION.sql_mode',
+        'compare' => false,
+        'expect_pg_rows' => [['']],
+    ],
+    [
+        'name' => 'select_limit_offset',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_limit',
+            'CREATE TABLE wp_test_limit (id int NOT NULL, name varchar(20) NOT NULL)',
+            "INSERT INTO wp_test_limit (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')",
+        ],
+        'sql' => 'SELECT name FROM wp_test_limit ORDER BY id LIMIT 1, 2',
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_group_by_alias_order_limit',
+        'setup' => $itemsSetup,
+        'steps' => [
+            "INSERT INTO wp_test_items (sku, price, active) VALUES ('b', 2.50, 1), ('a', 1.00, 1), ('c', 4.00, 1)",
+            'SELECT SUM(price) AS qty, sku AS product_id FROM wp_test_items GROUP BY product_id ORDER BY qty DESC LIMIT 1',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_meta_value_plus_zero',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_postmeta',
+            'CREATE TABLE wp_postmeta (meta_id int NOT NULL AUTO_INCREMENT, post_id int NOT NULL, meta_key varchar(50), meta_value text, PRIMARY KEY (meta_id))',
+            "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (1, 'n', '2'), (2, 'n', '10'), (3, 'n', '3')",
+        ],
+        'sql' => "SELECT post_id FROM wp_postmeta WHERE meta_key = 'n' ORDER BY meta_value + 0 DESC",
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_distinct_order_by',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_distinct',
+            'CREATE TABLE wp_test_distinct (id int NOT NULL, active tinyint(1) NOT NULL)',
+            "INSERT INTO wp_test_distinct (id, active) VALUES (1, 0), (2, 1), (3, 0)",
+        ],
+        'sql' => 'SELECT DISTINCT active FROM wp_test_distinct ORDER BY active DESC',
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_year_month_day',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_dates',
+            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2024-03-15 10:20:30'), (2, '2025-12-01 00:00:00')",
+        ],
+        'sql' => 'SELECT YEAR(created_at) AS y, MONTH(created_at) AS m, DAY(created_at) AS d FROM wp_test_dates ORDER BY id',
+        'ordered' => true,
+    ],
+    [
+        'name' => 'alter_table_drop_index',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_drop_index',
+            'CREATE TABLE wp_test_drop_index (id int NOT NULL AUTO_INCREMENT, sku varchar(20) NOT NULL, KEY sku_idx (sku), PRIMARY KEY (id))',
+            "INSERT INTO wp_test_drop_index (sku) VALUES ('a'), ('a')",
+        ],
+        'steps' => [
+            'ALTER TABLE wp_test_drop_index DROP INDEX sku_idx',
+            "INSERT INTO wp_test_drop_index (sku) VALUES ('a')",
+            'SELECT COUNT(*) FROM wp_test_drop_index',
+        ],
+    ],
+    [
+        'name' => 'explain_select',
+        'setup' => $itemsSetup,
+        'sql' => 'EXPLAIN SELECT sku FROM wp_test_items WHERE id = 1',
+        'compare' => false,
+    ],
+];

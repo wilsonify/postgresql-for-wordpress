@@ -6,35 +6,38 @@ class SelectSQLRewriter extends AbstractSQLRewriter
 
     public function rewrite(): string
     {
-        $sql = $this->stripCalcFoundRows($this->original());
+        $sql = $this->original();
 
-        if(false !== strpos($sql, 'FOUND_ROWS()')) {
+        // WordPress Site Health reads the SQL server version with SELECT VERSION().
+        if (preg_match('/^\s*SELECT\s+VERSION\s*\(\s*\)\s*;?\s*$/i', $sql)) {
+            return "SELECT '8.4.0' AS version";
+        }
+
+        $sql = $this->stripCalcFoundRows($sql);
+
+        if (false !== strpos($sql, 'FOUND_ROWS()')) {
             $sql = $this->rewriteFoundRows();
         }
 
-        if(false !== strpos($sql, 'information_schema')) {
+        if (false !== stripos($sql, 'information_schema')) {
             return $this->rewriteInformationSchema($sql);
         }
 
-        $sql = $this->ensureOrderByInSelect($sql);
         $sql = $this->rewriteMySQLFunctions($sql);
+        $sql = $this->ensureOrderByInSelect($sql);
         $sql = $this->normalizeHavingClause($sql);
         $sql = $this->rewriteIntegerBooleans($sql);
 
         return $this->rewriteRowExpressions($sql);
     }
 
-    /**
-     * SQL_CALC_FOUND_ROWS doesn't exist in PostgreSQL but it's needed for correct paging.
-     * The query without the keyword is stored for a later FOUND_ROWS() call.
-     */
     private function stripCalcFoundRows(string $sql): string
     {
-        if (false === strpos($sql, 'SQL_CALC_FOUND_ROWS')) {
+        if (false === stripos($sql, 'SQL_CALC_FOUND_ROWS')) {
             return $sql;
         }
 
-        $sql = str_replace('SQL_CALC_FOUND_ROWS', '', $sql);
+        $sql = preg_replace('/\bSQL_CALC_FOUND_ROWS\b/i', '', $sql);
         $GLOBALS['pg4wp_numrows_query'] = $sql;
 
         if (PG4WP_DEBUG) {
@@ -44,102 +47,99 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         return $sql;
     }
 
-    /**
-     * Translate the MySQL scalar functions and operators used by WordPress into PostgreSQL equivalents.
-     */
+    private function rewriteFoundRows(): string
+    {
+        $sql = $GLOBALS['pg4wp_numrows_query'] ?? '';
+        if ($sql === '') {
+            return 'SELECT 0';
+        }
+
+        $sql = preg_replace('/\s+LIMIT\s+\d+(\s*,\s*\d+)?/i', '', $sql);
+        $sql = preg_replace('/\s+ORDER\s+BY\s+.+END\),[^)]+/is', '', $sql);
+        $sql = preg_replace('/\s+ORDER\s+BY\s+[^)]+/i', '', $sql);
+
+        return preg_replace('/SELECT\s+.*?\s+FROM\s+/is', 'SELECT COUNT(*) FROM ', $sql, 1);
+    }
+
+    private function rewriteInformationSchema(string $sql): string
+    {
+        // WordPress Site Health database size query.
+        if (false !== strpos($sql, "SELECT TABLE_NAME AS 'table', TABLE_ROWS AS 'rows', SUM(data_length + index_length)")) {
+            return $this->postgresTableSizeRewrite();
+        }
+
+        // WordPress core wp_version_check() checks for MyISAM tables.
+        if (false !== strpos($sql, 'SELECT TABLE_NAME FROM information_schema.TABLES')) {
+            return 'SELECT NULL::text AS table_name WHERE false';
+        }
+
+        throw new PG4WPUnsupportedSqlException("Unsupported call to information_schema, this probably won't work correctly and needs to be specifically handled, open a github issue with the SQL");
+    }
+
     private function rewriteMySQLFunctions(string $sql): string
     {
         global $wpdb;
 
-        // Handle +0 casting in order by
-        // Regular expression to match the "ORDER BY" pattern
-        $pattern = '/ORDER BY\s+([a-zA-Z0-9_]+)\.meta_value\s*\+\s*0/i';
-        $replacement = 'ORDER BY CAST($1.meta_value AS SIGNED)';
-        $sql = preg_replace($pattern, $replacement, $sql);
+        $sql = $this->rewriteScalarFunctions($sql);
 
-        // Convert CONVERT to CAST
-        $pattern = '/CONVERT\(([^()]*(\(((?>[^()]+)|(?-2))*\))?[^()]*),\s*([^\s]+)\)/x';
-        $sql = preg_replace($pattern, 'CAST($1 AS $4)', $sql);
+        $sql = preg_replace('/([a-zA-Z0-9_]+)\.meta_value\s*\+\s*0/i', 'CAST($1.meta_value AS INTEGER)', $sql);
+        $sql = preg_replace('/(?<![a-zA-Z0-9_.])meta_value\s*\+\s*0/i', 'CAST(meta_value AS INTEGER)', $sql);
 
-        // Handle CAST( ... AS CHAR)
-        $sql = preg_replace('/CAST\((.+) AS CHAR\)/', 'CAST($1 AS TEXT)', $sql);
+        // MySQL supports COLLATE clauses on string literals and columns. PostgreSQL
+        // collation names differ and the actual comparison behaviour is handled by
+        // ILIKE for MySQL's default case-insensitive collation.
+        $sql = preg_replace('/\s+COLLATE\s+[A-Za-z0-9_]+/i', '', $sql);
 
-        // Handle CAST( ... AS SIGNED)
-        $sql = preg_replace('/CAST\((.+) AS SIGNED\)/', 'CAST($1 AS INTEGER)', $sql);
+        // Casts and conversions, including CAST(... AS BINARY/CHAR/SIGNED).
+        $sql = SQLRewriteUtils::rewriteCastTypes($sql);
 
-        // Handle COUNT(*)...ORDER BY...
-        $sql = preg_replace('/COUNT(.+)ORDER BY.+/s', 'COUNT$1', $sql);
+        // MySQL REGEXP/RLIKE is case-insensitive with the default collation.
+        $sql = preg_replace('/\bNOT\s+REGEXP\b/i', '!~*', $sql);
+        $sql = preg_replace('/\bNOT\s+RLIKE\b/i', '!~*', $sql);
+        $sql = preg_replace('/\bREGEXP\b/i', '~*', $sql);
+        $sql = preg_replace('/\bRLIKE\b/i', '~*', $sql);
 
-        // HANDLE REGEXP
-        $sql = str_replace('REGEXP', '~', $sql);
+        // MySQL LIKE is case-insensitive by default.
+        $sql = preg_replace('/\bNOT\s+LIKE\b/i', 'NOT ILIKE', $sql);
+        $sql = preg_replace('/\bLIKE\b/i', 'ILIKE', $sql);
 
-        $sql = str_replace("utc_timestamp()", "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
-
-        // In order for users counting to work...
-        $matches = array();
-        if(preg_match_all('/COUNT[^C]+\),/', $sql, $matches)) {
-            foreach($matches[0] as $num => $one) {
-                $sub = substr($one, 0, -1);
-                $sql = str_replace($sub, $sub . ' AS count' . $num, $sql);
-            }
-        }
+        $sql = preg_replace('/\bBINARY\s+([a-zA-Z0-9_.`"]+)/i', 'CAST($1 AS TEXT)', $sql);
+        $sql = preg_replace('/@@(?:SESSION\.)?sql_mode\b/i', "''", $sql);
+        $sql = preg_replace('/\bUTC_TIMESTAMP\s*\(\s*\)/i', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
+        $sql = preg_replace('/\bCURDATE\s*\(\s*\)/i', 'CURRENT_DATE', $sql);
+        $sql = preg_replace('/\bCURTIME\s*\(\s*\)/i', 'CURRENT_TIME', $sql);
 
         $sql = $this->convertToPostgresLimitSyntax($sql);
         $sql = $this->ensureGroupByOrAggregate($sql);
 
-        $pattern = '/DATE_ADD[ ]*\(([^,]+),([^\)]+)\)/';
-        $sql = preg_replace($pattern, '($1 + $2)', $sql);
-
-        // Convert MySQL FIELD function to CASE statement
-        $pattern = '/FIELD[ ]*\(([^\),]+),([^\)]+)\)/';
-        // https://dev.mysql.com/doc/refman/5.7/en/string-functions.html#function_field
-        // Other implementations:  https://stackoverflow.com/q/1309624
-        $sql = preg_replace_callback($pattern, function ($matches) {
-            $case = 'CASE ' . trim($matches[1]);
-            $comparands = explode(',', $matches[2]);
-            foreach($comparands as $i => $comparand) {
-                $case .= ' WHEN ' . trim($comparand) . ' THEN ' . ($i + 1);
+        // Add aliases to COUNT() columns followed by a comma. WordPress sometimes
+        // depends on the numeric position, but plugins can also use the alias.
+        $matches = [];
+        if (preg_match_all('/COUNT[^C]+\),/i', $sql, $matches)) {
+            foreach ($matches[0] as $num => $one) {
+                $sub = substr($one, 0, -1);
+                if (false === stripos($sub, ' AS ')) {
+                    $sql = str_replace($sub, $sub . ' AS count' . $num, $sql);
+                }
             }
-            $case .= ' ELSE 0 END';
-            return $case;
-        }, $sql);
+        }
 
-        $pattern = '/GROUP_CONCAT\(([^()]*(\(((?>[^()]+)|(?-2))*\))?[^()]*)\)/x';
-        $sql = preg_replace($pattern, "string_agg($1, ',')", $sql);
-
-        // Convert MySQL RAND function to PostgreSQL RANDOM function
-        $pattern = '/RAND[ ]*\([ ]*\)/';
-        $sql = preg_replace($pattern, 'RANDOM()', $sql);
-
-        // UNIX_TIMESTAMP in MYSQL returns an integer
-        $pattern = '/UNIX_TIMESTAMP\(([^\)]+)\)/';
-        $sql = preg_replace($pattern, 'ROUND(DATE_PART(\'epoch\',$1))', $sql);
-
-        $date_funcs = array(
-            'DAYOFMONTH('    => 'EXTRACT(DAY FROM ',
-            'YEAR('            => 'EXTRACT(YEAR FROM ',
-            'MONTH('        => 'EXTRACT(MONTH FROM ',
-            'DAY('            => 'EXTRACT(DAY FROM ',
+        $sql = str_replace(
+            [
+                'ORDER BY post_date DESC',
+                'ORDER BY post_date ASC',
+            ],
+            [
+                'ORDER BY post_date DESC',
+                'ORDER BY post_date ASC',
+            ],
+            $sql
         );
 
-        $sql = str_replace('ORDER BY post_date DESC', 'ORDER BY YEAR(post_date) DESC, MONTH(post_date) DESC', $sql);
-        $sql = str_replace('ORDER BY post_date ASC', 'ORDER BY YEAR(post_date) ASC, MONTH(post_date) ASC', $sql);
-        $sql = str_replace(array_keys($date_funcs), array_values($date_funcs), $sql);
         $curryear = date('Y');
         $sql = str_replace('FROM \'' . $curryear, 'FROM TIMESTAMP \'' . $curryear, $sql);
 
-        // MySQL 'IF' conversion - Note : NULLIF doesn't need to be corrected
-        $pattern = '/ (?<!NULL)IF[ ]*\(([^,]+),([^,]+),([^\)]+)\)/';
-        $sql = preg_replace($pattern, ' CASE WHEN $1 THEN $2 ELSE $3 END', $sql);
-
-        // Act like MySQL default configuration, where sql_mode is ""
-        $pattern = '/@@SESSION.sql_mode/';
-        $sql = preg_replace($pattern, "''", $sql);
-
-
-        // Note: this seems wrong, but removing it causes "XYZ is not part of the GROUP BY" failures.
-        // The ID column may have been quoted by ensureOrderByInSelect before we get here.
-        if(isset($wpdb)) {
+        if (isset($wpdb) && is_object($wpdb) && isset($wpdb->prefix)) {
             $sql = str_replace(
                 [
                     self::GROUP_BY_PREFIX . $wpdb->prefix . 'posts.ID',
@@ -150,8 +150,194 @@ class SelectSQLRewriter extends AbstractSQLRewriter
             );
         }
 
-        // MySQL 'LIKE' is case insensitive by default, whereas PostgreSQL 'LIKE' is
-        return str_replace(' LIKE ', ' ILIKE ', $sql);
+        return $sql;
+    }
+
+    private function rewriteScalarFunctions(string $sql): string
+    {
+        // IF(cond, a, b) -> CASE WHEN cond THEN a ELSE b END.
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'IF', function (string $raw, array $args) {
+            if (count($args) !== 3) {
+                return null;
+            }
+            return '(CASE WHEN ' . trim($args[0]) . ' THEN ' . trim($args[1]) . ' ELSE ' . trim($args[2]) . ' END)';
+        });
+
+        // MySQL IFNULL -> PostgreSQL COALESCE.
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'IFNULL', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            return 'COALESCE(' . trim($args[0]) . ', ' . trim($args[1]) . ')';
+        });
+
+        // LAST_INSERT_ID() -> lastval(). pg4wp also tracks insert IDs in the driver.
+        $sql = preg_replace('/\bLAST_INSERT_ID\s*\(\s*\)/i', 'lastval()', $sql);
+
+        // MySQL date-part functions. PostgreSQL uses EXTRACT for these.
+        $dateParts = [
+            'YEAR' => 'YEAR',
+            'MONTH' => 'MONTH',
+            'DAY' => 'DAY',
+            'DAYOFMONTH' => 'DAY',
+            'HOUR' => 'HOUR',
+            'MINUTE' => 'MINUTE',
+            'SECOND' => 'SECOND',
+            'QUARTER' => 'QUARTER',
+            'WEEK' => 'WEEK',
+            'DAYOFYEAR' => 'DOY',
+        ];
+        foreach ($dateParts as $mysqlFunc => $pgPart) {
+            $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, $mysqlFunc, function (string $raw, array $args) use ($pgPart) {
+                if (count($args) !== 1) {
+                    return null;
+                }
+                return 'EXTRACT(' . $pgPart . ' FROM ' . trim($args[0]) . ')';
+            });
+        }
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DAYOFWEEK', function (string $raw, array $args) {
+            if (count($args) !== 1) {
+                return null;
+            }
+            return '(EXTRACT(DOW FROM ' . trim($args[0]) . ')::integer + 1)';
+        });
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'MONTHNAME', function (string $raw, array $args) {
+            if (count($args) !== 1) {
+                return null;
+            }
+            return "trim(to_char(" . trim($args[0]) . ", 'Month'))";
+        });
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DATE', function (string $raw, array $args) {
+            if (count($args) !== 1) {
+                return null;
+            }
+            return 'CAST(' . trim($args[0]) . ' AS date)';
+        });
+
+        // FIELD(value, a, b, c) -> CASE value WHEN a THEN 1 ...
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'FIELD', function (string $raw, array $args) {
+            if (count($args) < 2) {
+                return null;
+            }
+            $value = trim(array_shift($args));
+            $case = 'CASE ' . $value;
+            foreach ($args as $i => $arg) {
+                $case .= ' WHEN ' . trim($arg) . ' THEN ' . ($i + 1);
+            }
+            return $case . ' ELSE 0 END';
+        });
+
+        // FIND_IN_SET(value, comma_list)
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'FIND_IN_SET', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            return '(' . trim($args[0]) . ' = ANY(string_to_array(' . trim($args[1]) . ', \',\')))';
+        });
+
+        // LOCATE(substr, str[, pos]) and INSTR(str, substr).
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'LOCATE', function (string $raw, array $args) {
+            if (count($args) === 2) {
+                return 'strpos(' . trim($args[1]) . ', ' . trim($args[0]) . ')';
+            }
+            if (count($args) === 3) {
+                return '(strpos(substr(' . trim($args[1]) . ', ' . trim($args[2]) . '), ' . trim($args[0]) . ') + NULLIF(' . trim($args[2]) . ' - 1, 0))';
+            }
+            return null;
+        });
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'INSTR', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            return 'strpos(' . trim($args[0]) . ', ' . trim($args[1]) . ')';
+        });
+
+        // GROUP_CONCAT([DISTINCT] expr [ORDER BY ...] [SEPARATOR sep]).
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'GROUP_CONCAT', function (string $raw, array $args) {
+            $inner = trim($raw);
+            $separator = "','";
+            if (preg_match('/\s+SEPARATOR\s+(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")$/i', $inner, $m)) {
+                $separator = $m[1];
+                $inner = trim(substr($inner, 0, -strlen($m[0])));
+            }
+            $order = '';
+            if (preg_match('/^(.*?)\s+(ORDER\s+BY\s+.+)$/is', $inner, $m)) {
+                $inner = trim($m[1]);
+                $order = ' ' . trim($m[2]);
+            }
+            $distinct = '';
+            if (preg_match('/^DISTINCT\s+(.+)$/is', $inner, $m)) {
+                $distinct = 'DISTINCT ';
+                $inner = trim($m[1]);
+            }
+            return 'string_agg(CAST(' . $inner . ' AS TEXT), ' . $separator . $order . ')';
+        });
+
+        // DATE_FORMAT(date, format) -> to_char(date, converted format).
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DATE_FORMAT', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            $format = trim($args[1]);
+            if (preg_match("/^'((?:[^']|'')*)'$/", $format, $m)) {
+                $format = "'" . str_replace("'", "''", SQLRewriteUtils::mysqlDateFormatToPostgres(str_replace("''", "'", $m[1]))) . "'";
+            }
+            return 'to_char(' . trim($args[0]) . ', ' . $format . ')';
+        });
+
+        // FROM_UNIXTIME(unix_ts[, format]).
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'FROM_UNIXTIME', function (string $raw, array $args) {
+            if (count($args) === 1) {
+                return 'to_timestamp(' . trim($args[0]) . ')';
+            }
+            if (count($args) === 2) {
+                $format = trim($args[1]);
+                if (preg_match("/^'((?:[^']|'')*)'$/", $format, $m)) {
+                    $format = "'" . str_replace("'", "''", SQLRewriteUtils::mysqlDateFormatToPostgres(str_replace("''", "'", $m[1]))) . "'";
+                }
+                return 'to_char(to_timestamp(' . trim($args[0]) . '), ' . $format . ')';
+            }
+            return null;
+        });
+
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'UNIX_TIMESTAMP', function (string $raw, array $args) {
+            if (trim($raw) === '') {
+                return "CAST(ROUND(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)) AS BIGINT)";
+            }
+            if (count($args) === 1) {
+                return 'CAST(ROUND(EXTRACT(EPOCH FROM ' . trim($args[0]) . ')) AS BIGINT)';
+            }
+            return null;
+        });
+
+        // DATEDIFF(a, b).
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DATEDIFF', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            return '((' . trim($args[0]) . ')::date - (' . trim($args[1]) . ')::date)';
+        });
+
+        // JSON_UNQUOTE(JSON_EXTRACT(doc, '$.path')) and JSON_EXTRACT.
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'JSON_UNQUOTE', function (string $raw, array $args) {
+            if (count($args) !== 1) {
+                return null;
+            }
+            return '(' . trim($args[0]) . ' #>> \'{}\')';
+        });
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'JSON_EXTRACT', function (string $raw, array $args) {
+            if (count($args) !== 2) {
+                return null;
+            }
+            return 'jsonb_path_query_first((' . trim($args[0]) . ')::jsonb, ' . trim($args[1]) . '::jsonpath)';
+        });
+
+        // RAND([seed]) -> RANDOM().
+        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'RAND', function (string $raw, array $args) {
+            return 'RANDOM()';
+        });
+
+        return $sql;
     }
 
     /**
@@ -162,7 +348,7 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         global $wpdb;
 
         // INDEXES are not yet supported
-        if(false !== strpos($sql, 'USE INDEX (comment_date_gmt)')) {
+        if (false !== strpos($sql, 'USE INDEX (comment_date_gmt)')) {
             $sql = str_replace('USE INDEX (comment_date_gmt)', '', $sql);
         }
 
@@ -170,13 +356,11 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         $sql = str_replace('post_date_gmt > 1970', 'post_date_gmt > to_timestamp (\'1970\')', $sql);
 
         // Akismet sometimes doesn't write 'comment_ID' with 'ID' in capitals where needed ...
-        if(isset($wpdb) && $wpdb->comments && false !== strpos($sql, $wpdb->comments)) {
+        if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->comments) && false !== strpos($sql, $wpdb->comments)) {
             $sql = str_replace(' comment_id ', ' comment_ID ', $sql);
         }
 
         // MySQL supports strings as names, PostgreSQL needs identifiers.
-        // Limit to after closing parenthesis to reduce false-positives
-        // Currently only an issue for nextgen-gallery plugin
         $pattern = '/\) AS \'([^\']+)\'/';
 
         return preg_replace($pattern, ') AS "$1"', $sql);
@@ -187,15 +371,15 @@ class SelectSQLRewriter extends AbstractSQLRewriter
      */
     private function normalizeHavingClause(string $sql): string
     {
-        if (false === strpos($sql, 'HAVING') || false !== strpos($sql, 'GROUP BY')) {
+        if (false === stripos($sql, 'HAVING') || false !== stripos($sql, 'GROUP BY')) {
             return $sql;
         }
 
-        if (false === strpos($sql, 'WHERE')) {
-            return str_replace('HAVING', 'WHERE', $sql);
+        if (false === stripos($sql, 'WHERE')) {
+            return preg_replace('/\bHAVING\b/i', 'WHERE', $sql, 1);
         }
 
-        $pattern = '/WHERE\s+(.*?)\s+HAVING\s+(.*?)(\s*(?:ORDER|LIMIT|PROCEDURE|INTO|FOR|LOCK|$))/';
+        $pattern = '/WHERE\s+(.*?)\s+HAVING\s+(.*?)(\s*(?:ORDER|LIMIT|PROCEDURE|INTO|FOR|LOCK|$))/is';
 
         return preg_replace($pattern, 'WHERE ($1) AND ($2) $3', $sql);
     }
@@ -205,99 +389,68 @@ class SelectSQLRewriter extends AbstractSQLRewriter
      */
     private function rewriteIntegerBooleans(string $sql): string
     {
-        // MySQL allows integers to be used as boolean expressions
-        // where 0 is false and all other values are true.
-        //
-        // Although this could occur anywhere with any number, so far it
-        // has only been observed as top-level expressions in the WHERE
-        // clause and only with 0.  For performance, limit current
-        // replacements to that.
         $pattern_after_where = '(?:\s*$|\s+(GROUP|HAVING|ORDER|LIMIT|PROCEDURE|INTO|FOR|LOCK))';
-        $pattern = '/(WHERE\s+)0(\s+AND|\s+OR|' . $pattern_after_where . ')/';
+        $pattern = '/(WHERE\s+)0(\s+AND|\s+OR|' . $pattern_after_where . ')/i';
         $sql = preg_replace($pattern, '$1false$2', $sql);
 
-        $pattern = '/(AND\s+|OR\s+)0(' . $pattern_after_where . ')/';
+        $pattern = '/(AND\s+|OR\s+)0(' . $pattern_after_where . ')/i';
 
         return preg_replace($pattern, '$1false$2', $sql);
     }
 
-    /**
-     * Ensure the columns used in the ORDER BY clause are also present in the SELECT clause.
-     *
-     * @param string $sql Original SQL query string.
-     * @return string Modified SQL query string.
-     */
-    private function rewriteFoundRows(): string
-    {
-        // Here we convert the latest query into a COUNT query
-        $sql = $GLOBALS['pg4wp_numrows_query'];
-
-        // Remove the LIMIT clause if it exists
-        $sql = preg_replace('/\s+LIMIT\s+\d+(\s*,\s*\d+)?/i', '', $sql);
-
-        // Remove the ORDER BY containing case / end clause if it exists
-        $sql = preg_replace('/\s+ORDER\s+BY\s+.+END\),[^)]+/is', '', $sql);
-
-        // Remove the ORDER BY clause if it exists
-        $sql = preg_replace('/\s+ORDER\s+BY\s+[^)]+/i', '', $sql);
-
-        // Replace the fields in the SELECT clause with COUNT(*)
-        return preg_replace('/SELECT\s+.*?\s+FROM\s+/is', 'SELECT COUNT(*) FROM ', $sql, 1);
-    }
-
-    private function rewriteInformationSchema(string $sql): string
-    {
-        // WP Site Health rewrites
-        if (false !== strpos($sql, "SELECT TABLE_NAME AS 'table', TABLE_ROWS AS 'rows', SUM(data_length + index_length)")) {
-            return $this->postgresTableSizeRewrite();
-        }
-
-        throw new PG4WPUnsupportedSqlException("Unsupported call to information_schema, this probably won't work correctly and needs to be specifically handled, open a github issue with the SQL");
-    }
-
     protected function ensureOrderByInSelect(string $sql): string
     {
-        // Extract the SELECT and ORDER BY clauses
-        preg_match('/SELECT\s+(.*?)\s+FROM/si', $sql, $selectMatches);
-        preg_match('/ORDER BY(.*?)(ASC|DESC|$)/si', $sql, $orderMatches);
-        preg_match('/GROUP BY(.*?)(ASC|DESC|$)/si', $sql, $groupMatches);
-
-        // If the SELECT clause or both ORDER BY and GROUP BY clauses are missing, return the original query
-        if (!$selectMatches || (!$orderMatches && !$groupMatches)) {
+        $selectEnd = $this->findTopLevelKeyword($sql, 'FROM');
+        if ($selectEnd === false) {
+            return $sql;
+        }
+        $selectStart = strpos($sql, 'SELECT');
+        if ($selectStart === false) {
+            return $sql;
+        }
+        $rawSelect = substr($sql, $selectStart + 6, $selectEnd - $selectStart - 6);
+        preg_match('/^(\s*)(.*?)(\s*)$/s', $rawSelect, $wm);
+        $leading = $wm[1] ?? ' ';
+        $trailing = $wm[3] ?? ' ';
+        $selectClause = $wm[2] ?? trim($rawSelect);
+        if (strpos($selectClause, '*') !== false) {
             return $sql;
         }
 
-        $selectClause = trim($selectMatches[1]);
-
         $modified = false;
-
-        // Wildcards cannot be expanded, so leave those queries untouched
-        if (strpos($selectClause, '*') === false) {
-            // Handle ORDER BY columns
-            if ($orderMatches) {
-                $selectClause = $this->appendMissingColumns($selectClause, trim($orderMatches[1]), $modified);
-            }
-
-            // Handle GROUP BY columns
-            if ($groupMatches && !$modified) {
-                $selectClause = $this->appendMissingColumns($selectClause, trim($groupMatches[1]), $modified);
+        // PostgreSQL only requires ORDER BY expressions to appear in the SELECT
+        // list for SELECT DISTINCT. For normal queries, adding columns changes
+        // the result shape and breaks callers that expect the MySQL columns.
+        if (preg_match('/^\s*DISTINCT\b/i', $selectClause)) {
+            $orderClause = SQLRewriteUtils::extractTopLevelClause($sql, 'ORDER BY', ['LIMIT', 'PROCEDURE', 'INTO', 'FOR', 'LOCK']);
+            if ($orderClause !== null) {
+                $selectClause = $this->appendMissingColumns($selectClause, $orderClause, $modified);
             }
         }
 
-        // Find the exact position for the replacement
-        $selectStartPos = $modified ? strpos($sql, $selectMatches[1]) : false;
+        if (!$modified) {
+            return $sql;
+        }
 
-        return ($selectStartPos === false)
-            ? $sql
-            : substr_replace($sql, $selectClause, $selectStartPos, strlen($selectMatches[1]));
+        $replacement = $leading . trim($selectClause) . $trailing;
+        return substr_replace($sql, $replacement, $selectStart + 6, $selectEnd - $selectStart - 6);
     }
 
     private function appendMissingColumns(string $selectClause, string $clause, bool &$modified): string
     {
-        foreach (explode(',', $clause) as $col) {
+        foreach (SQLRewriteUtils::splitTopLevel($clause, ',') as $col) {
             $col = trim($col);
-            if (strpos($selectClause, $col) === false) {
-                $selectClause .= ', ' . $col;
+            if ($col === '') {
+                continue;
+            }
+            // Keep only the expression part of "expr [ASC|DESC]".
+            $expr = preg_replace('/\s+(ASC|DESC)(\s+NULLS\s+(FIRST|LAST))?\s*$/i', '', $col);
+            $expr = trim($expr);
+            if ($expr === '' || preg_match('/^\d+$/', $expr)) {
+                continue;
+            }
+            if (strpos($selectClause, $expr) === false) {
+                $selectClause .= ', ' . $expr;
                 $modified = true;
             }
         }
@@ -305,135 +458,132 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         return $selectClause;
     }
 
-    /**
-     * Transforms a given SQL query to include a GROUP BY clause if the SELECT statement has both aggregate
-     * and non-aggregate columns. This function is specifically designed to work with PostgreSQL.
-     *
-     * In PostgreSQL, a query that uses aggregate functions must group by all columns in the SELECT list that
-     * are not part of the aggregate functions. Failing to do so results in a syntax error. This function
-     * automatically adds a GROUP BY clause to meet this PostgreSQL requirement when both aggregate (COUNT, SUM,
-     * AVG, MIN, MAX) and non-aggregate columns are present.
-     *
-     * @param string $sql The SQL query string to be transformed.
-     *
-     * @return string The transformed SQL query string with appropriate GROUP BY clause if required.
-     *
-     * @throws PG4WPUnsupportedSqlException If the SQL query cannot be parsed or modified.
-     *
-     * @example
-     * Input:  SELECT COUNT(id), username FROM users;
-     * Output: SELECT COUNT(id), username FROM users GROUP BY username;
-     *
-     */
     protected function ensureGroupByOrAggregate(string $sql): string
     {
-        // Regular expression to capture main SQL components.
-        $regex = '/(SELECT\s+)(.*?)(\s+FROM\s+)([^ ]+)(\s+WHERE\s+.*?(?= ORDER BY | GROUP BY | LIMIT |$))?(ORDER BY.*?(?= LIMIT |$))?(LIMIT.*?$)?/is';
-
-        // Skip system or session variables, and capture the main SQL components
-        $matches = [];
-        $parsed = 0 === preg_match('/@@\w+/', $sql) && 1 === preg_match($regex, $sql, $matches);
-
-        $selectClause = trim($matches[2] ?? '');
-        $fromClause = trim($matches[4] ?? '');
-        $whereClause = trim($matches[5] ?? '');
-        $orderClause = trim($matches[6] ?? '');
-        $limitClause = trim($matches[7] ?? '');
-
-        if (!$parsed || empty($selectClause) || empty($fromClause)) {
+        $selectStart = stripos($sql, 'SELECT');
+        $fromPos = $this->findTopLevelKeyword($sql, 'FROM');
+        if ($selectStart === false || $fromPos === false) {
             return $sql;
         }
-
-        // Regular expression to match commas not within parentheses
-        $pattern = '/,(?![^\(]*\))/';
-        // Split columns using a comma, and then trim each element
-        $columns = array_map('trim', preg_split($pattern, $selectClause));
-
+        if ($this->findTopLevelKeyword($sql, 'GROUP BY') !== false || strpos($sql, '@@') !== false) {
+            return $sql;
+        }
+        $selectClause = trim(substr($sql, $selectStart + 6, $fromPos - $selectStart - 6));
+        if (stripos($selectClause, 'DISTINCT') === 0) {
+            return $sql;
+        }
+        $columns = array_map('trim', SQLRewriteUtils::splitTopLevel($selectClause, ','));
         $aggregateColumns = [];
         $nonAggregateColumns = [];
-
         foreach ($columns as $col) {
-            // Check for aggregate functions in the column
-            if (preg_match('/(COUNT|SUM|AVG|MIN|MAX)\s*?\(/i', $col)) {
+            if (preg_match('/^(COUNT|SUM|AVG|MIN|MAX)\s*\(/i', $col)) {
                 $aggregateColumns[] = $col;
+            } elseif ($col === '' || $col === '*') {
+                continue;
             } else {
                 $nonAggregateColumns[] = $col;
             }
         }
-
-        // Only add a GROUP BY clause if there are both aggregate and non-aggregate columns in SELECT
         if (empty($aggregateColumns) || empty($nonAggregateColumns)) {
             return $sql;
         }
 
-
-        // Assemble new SQL query
-        $postgresSql = "SELECT $selectClause FROM $fromClause";
-
-        if (!empty($whereClause)) {
-            $postgresSql .= ' ' . $whereClause;
+        // Group by the non-aggregate expressions, without aliases.
+        $groupColumns = [];
+        foreach ($nonAggregateColumns as $col) {
+            $expr = preg_replace('/\s+AS\s+[a-zA-Z0-9_`"]+\s*$/i', '', $col);
+            $expr = preg_replace('/\s+[a-zA-Z0-9_`"]+\s*$/', '', $expr);
+            if (strpos($expr, '(') !== false) {
+                // Expressions with functions are left to the caller; grouping by
+                // the whole expression is the safest fallback.
+                $expr = $col;
+            }
+            $groupColumns[] = trim($expr);
+        }
+        if (empty($groupColumns)) {
+            return $sql;
         }
 
-        $groupByClause = self::GROUP_BY_PREFIX . implode(", ", $nonAggregateColumns);
-        if (!empty($groupByClause)) {
-            $postgresSql .= ' ' . $groupByClause;
+        $insertBefore = null;
+        foreach (['HAVING', 'ORDER BY', 'LIMIT', 'PROCEDURE', 'INTO', 'FOR', 'LOCK'] as $word) {
+            $pos = $this->findTopLevelKeyword($sql, $word);
+            if ($pos !== false && ($insertBefore === null || $pos < $insertBefore)) {
+                $insertBefore = $pos;
+            }
         }
-
-        if (!empty($orderClause)) {
-            $postgresSql .= ' ' . $orderClause;
+        $groupSql = self::GROUP_BY_PREFIX . implode(', ', $groupColumns);
+        if ($insertBefore === null) {
+            return rtrim($sql) . ' ' . $groupSql;
         }
-
-        if (!empty($limitClause)) {
-            $postgresSql .= ' ' . $limitClause;
-        }
-
-        return $postgresSql;
+        return rtrim(substr($sql, 0, $insertBefore)) . ' ' . $groupSql . ' ' . ltrim(substr($sql, $insertBefore));
     }
 
-    /**
-     * Convert MySQL LIMIT syntax to PostgreSQL LIMIT syntax
-     *
-     * @param string $sql MySQL query string
-     * @return string PostgreSQL query string
-     */
     protected function convertToPostgresLimitSyntax($sql)
     {
-        // Use regex to find "LIMIT m, n" syntax in query
-        if (preg_match('/LIMIT\s+(\d+),\s*(\d+)/i', $sql, $matches)) {
-            $offset = $matches[1];
-            $limit = $matches[2];
-
-            // Replace MySQL LIMIT syntax with PostgreSQL LIMIT syntax
-            $postgresLimitSyntax = "LIMIT $limit OFFSET $offset";
-
-            return preg_replace('/LIMIT\s+\d+,\s*\d+/i', $postgresLimitSyntax, $sql);
-        }
-
-        // Return original query if no MySQL LIMIT syntax is found
-        return $sql;
+        return preg_replace_callback('/\bLIMIT\s+(\d+)\s*,\s*(\d+)/i', function ($matches) {
+            return 'LIMIT ' . $matches[2] . ' OFFSET ' . $matches[1];
+        }, $sql);
     }
 
-    // This method is specifically to handle should_suggest_persistent_object_cache in wp site health
+    private function findTopLevelKeyword(string $sql, string $keyword): int|false
+    {
+        $needle = strtoupper($keyword);
+        $len = strlen($sql);
+        $quote = null;
+        $depth = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $char = $sql[$i];
+            if ($quote !== null) {
+                if ($char === $quote) {
+                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                        $i++;
+                        continue;
+                    }
+                    if ($i > 0 && $sql[$i - 1] === '\\') {
+                        continue;
+                    }
+                    $quote = null;
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+                continue;
+            }
+            if ($char === ')') {
+                $depth--;
+                continue;
+            }
+            if ($depth === 0 && strtoupper(substr($sql, $i, strlen($needle))) === $needle) {
+                $before = $i > 0 ? $sql[$i - 1] : ' ';
+                $after = $i + strlen($needle) < $len ? $sql[$i + strlen($needle)] : ' ';
+                if (!preg_match('/[A-Za-z0-9_]/', $before) && !preg_match('/[A-Za-z0-9_]/', $after)) {
+                    return $i;
+                }
+            }
+        }
+
+        return false;
+    }
+
     protected function postgresTableSizeRewrite($schema = 'public')
     {
-
         return <<<SQL
         SELECT
             C.relname AS "table",
             S.n_live_tup AS "rows",
             pg_total_relation_size(C.oid) AS "bytes"
-        FROM
-            pg_class C
-        LEFT JOIN
-            pg_namespace N ON (N.oid = C.relnamespace)
-        INNER JOIN
-            pg_stat_user_tables S ON (S.relid = C.oid)
-        WHERE
-            N.nspname = '$schema' AND
+        FROM pg_class C
+        LEFT JOIN pg_namespace N ON (N.oid = C.relnamespace)
+        INNER JOIN pg_stat_user_tables S ON (S.relid = C.oid)
+        WHERE N.nspname = '$schema' AND
             C.relname IN ('wp_comments','wp_options','wp_posts','wp_terms','wp_users')
-        GROUP BY
-            C.relname, pg_total_relation_size(C.oid), S.n_live_tup;
+        GROUP BY C.relname, pg_total_relation_size(C.oid), S.n_live_tup
         SQL;
     }
-
 }

@@ -213,7 +213,7 @@ function wpsqli_get_client_info()
 {
     // mysqli_get_client_info => No direct equivalent.
     // Information can be derived from phpinfo() or phpversion().
-    return '8.0.35'; // Just want to fool wordpress ...
+    return '8.4.0'; // Just want to fool wordpress ...
 }
 
 /**
@@ -232,7 +232,7 @@ function wpsqli_get_server_info(&$connection)
     // mysqli_get_server_info => pg_version (resource $connection): array
     // This function retrieves an array that includes server version.
     // pg_version($connection);
-    return '8.0.35'; // Just want to fool wordpress ...
+    return '8.4.0'; // Just want to fool wordpress ...
 }
 
 /**

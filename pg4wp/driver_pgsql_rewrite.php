@@ -15,8 +15,11 @@ spl_autoload_register(function ($className) {
 
 function createSQLRewriter(string $sql): AbstractSQLRewriter
 {
-    $sql = trim($sql);
-    if (preg_match('/^(SELECT|INSERT|REPLACE INTO|UPDATE|DELETE|DESCRIBE|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW INDEX|SHOW VARIABLES|SHOW TABLES|OPTIMIZE TABLE|SET NAMES|SHOW FULL COLUMNS|SHOW TABLE STATUS)\b/i', $sql, $matches)) {
+    $sql = ltrim($sql);
+    // Keep the longer SHOW forms before SHOW TABLES / SHOW COLUMNS, and
+    // DESCRIBE before DESC.
+    $pattern = '/^(SELECT|INSERT|REPLACE INTO|UPDATE|DELETE|DESCRIBE|DESC\b|EXPLAIN|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW FULL COLUMNS|SHOW COLUMNS|SHOW INDEX|SHOW VARIABLES|SHOW STATUS|SHOW TABLES|SHOW TABLE STATUS|OPTIMIZE TABLE|SET|START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\b/i';
+    if (preg_match($pattern, $sql, $matches)) {
         // Convert to a format suitable for class names (e.g., "SHOW TABLES" becomes "ShowTables")
         $type = str_replace(' ', '', ucwords(str_replace('_', ' ', strtolower($matches[1]))));
         $className = $type . 'SQLRewriter';
@@ -47,16 +50,20 @@ function pg4wp_rewrite($sql)
     switch ($rewriter->type()) {
         case 'Update':
             // This will avoid modifications to anything following ' SET '
-            list($sql, $end) = explode(' SET ', $sql, 2);
-            $end = ' SET ' . $end;
+            if (false !== strpos($sql, ' SET ')) {
+                list($sql, $end) = explode(' SET ', $sql, 2);
+                $end = ' SET ' . $end;
+            }
             break;
         case 'Insert':
             // This will avoid modifications to anything following ' VALUES'
-            list($sql, $end) = explode(' VALUES', $sql, 2);
-            $end = ' VALUES' . $end;
+            if (false !== strpos($sql, ' VALUES')) {
+                list($sql, $end) = explode(' VALUES', $sql, 2);
+                $end = ' VALUES' . $end;
+            }
 
             // When installing, the sequence for table terms has to be updated
-            if(defined('WP_INSTALLING') && WP_INSTALLING && false !== strpos($sql, 'INSERT INTO `' . $wpdb->terms . '`')) {
+            if(defined('WP_INSTALLING') && WP_INSTALLING && isset($wpdb) && false !== strpos($sql, 'INSERT INTO `' . $wpdb->terms . '`')) {
                 $end .= ';SELECT setval(\'' . $wpdb->terms . '_term_id_seq\', (SELECT MAX(term_id) FROM ' . $wpdb->terms . ')+1);';
             }
             break;
@@ -71,6 +78,9 @@ function pg4wp_rewrite($sql)
 
     // Put back the end of the query if it was separated
     $sql .= $end;
+
+    // PostgreSQL has no DUAL table.
+    $sql = preg_replace('/\s+FROM\s+DUAL\b/i', '', $sql);
 
     // For insert ID caching
     if($logto == 'INSERT') {
@@ -97,7 +107,7 @@ function pg4wp_rewrite($sql)
  */
 function pg4wpCacheInsertId($sql)
 {
-    $pattern = '/INSERT INTO "?(\w+)"? \(([^)]+)\)/i';
+    $pattern = '/INSERT INTO "?([\w_]+)"? \(([^)]+)\)/i';
     preg_match($pattern, $sql, $matches);
 
     if (isset($matches[1])) {
@@ -139,10 +149,14 @@ function correctMetaValue($sql)
  */
 function handleInterval($sql)
 {
-    // Generic "INTERVAL xx YEAR|MONTH|DAY|HOUR|MINUTE|SECOND" handler
-    $sql = preg_replace('/INTERVAL +(\d+) +(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)/', "'\$1 \$2'::interval", $sql);
-    // DATE_SUB handling
-    $sql = preg_replace('/DATE_SUB *\(([^,]+),([^\)]+)\)/', '($1::timestamp - $2)', $sql);
+    // Generic "INTERVAL xx YEAR|MONTH|DAY|HOUR|MINUTE|SECOND" handler.
+    // MySQL units can be plural and there may be no space before the unit.
+    $sql = preg_replace('/INTERVAL\s+(\d+)\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND|WEEK)S?\b/i', "'\$1 \$2'::interval", $sql);
+    // DATE_ADD / DATE_SUB with interval syntax.
+    $sql = preg_replace('/DATE_ADD\s*\(([^,]+),\s*INTERVAL\s+(\d+)\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND|WEEK)S?\s*\)/i', '($1 + \'$2 $3\'::interval)', $sql);
+    $sql = preg_replace('/DATE_SUB\s*\(([^,]+),\s*INTERVAL\s+(\d+)\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND|WEEK)S?\s*\)/i', '($1 - \'$2 $3\'::interval)', $sql);
+    // Legacy DATE_SUB(date, expr) handler used by older plugins.
+    $sql = preg_replace('/DATE_SUB\s*\(([^,]+),([^\)]+)\)/i', '($1::timestamp - $2)', $sql);
     return $sql;
 }
 
@@ -154,7 +168,30 @@ function handleInterval($sql)
  */
 function cleanAndCapitalize($sql)
 {
-    // Remove illegal characters
+    // MySQL backticks quote identifiers. Most WordPress identifiers are
+    // lowercase, but reserved words (for example `order`, `key`, `default`)
+    // must stay quoted in PostgreSQL.
+    $reserved = [
+        'all', 'analyse', 'analyze', 'and', 'any', 'array', 'as', 'asc', 'asymmetric',
+        'both', 'case', 'cast', 'check', 'collate', 'column', 'constraint', 'create',
+        'current_date', 'current_role', 'current_time', 'current_timestamp', 'current_user',
+        'default', 'deferrable', 'desc', 'distinct', 'do', 'else', 'end', 'except', 'false',
+        'fetch', 'for', 'foreign', 'from', 'grant', 'group', 'having', 'in', 'initially',
+        'intersect', 'into', 'lateral', 'leading', 'limit', 'localtime', 'localtimestamp',
+        'not', 'null', 'offset', 'on', 'only', 'or', 'order', 'placing', 'primary',
+        'references', 'returning', 'select', 'session_user', 'some', 'symmetric', 'table',
+        'then', 'to', 'trailing', 'true', 'union', 'unique', 'user', 'using', 'variadic',
+        'when', 'where', 'window', 'with', 'key', 'index', 'values', 'value', 'date', 'time',
+        'timestamp',
+    ];
+    $sql = preg_replace_callback('/`([^`]+)`/', function ($m) use ($reserved) {
+        $name = $m[1];
+        if (in_array(strtolower($name), $reserved, true)) {
+            return '"' . $name . '"';
+        }
+        return $name;
+    }, $sql);
+    // Remove remaining backticks inside identifiers.
     $sql = str_replace('`', '', $sql);
     // Field names with CAPITALS need special handling
     if (false !== strpos($sql, 'ID')) {

@@ -89,6 +89,32 @@ On Windows, run the scripts from Git Bash. The generated paths are ignored by
 git; see [`docs/third-party.md`](docs/third-party.md) for provenance and
 licensing.
 
+### SQL compatibility harness (MySQL 8 vs PostgreSQL)
+
+The rewrite unit tests do not execute SQL. The harness runs the same statements
+through MySQL 8 and through pg4wp's rewriters against PostgreSQL, and compares
+rows and errors. It covers the WordPress/WooCommerce catalogue: `SHOW TABLES`,
+`SHOW COLUMNS`, `SHOW FULL COLUMNS`, `SHOW INDEX`, `SHOW VARIABLES`, `DESCRIBE`,
+`EXPLAIN`, `CREATE TABLE` types/options, `ALTER TABLE` add/modify/drop/index,
+`INSERT IGNORE`, `ON DUPLICATE KEY UPDATE`, `REPLACE INTO`, `INSERT ... SET`,
+`UPDATE`/`DELETE` with `ORDER BY`/`LIMIT`, joins, `CAST`/`BINARY`,
+`GROUP_CONCAT`, `REGEXP`/`RLIKE`, `LIKE`, `SQL_CALC_FOUND_ROWS`/`FOUND_ROWS`,
+`LAST_INSERT_ID`, date/time functions, `IF`/`IFNULL`/`GREATEST`, JSON functions,
+reserved identifiers, `LIMIT offset,count`, SQL modes and charset/collation
+options.
+
+Requirements: Docker and a PHP CLI with the `pgsql` extension. The script starts
+throwaway `postgres:16-alpine` and `mysql:8.4` containers on ports `15432` and
+`13306`, and removes them on exit.
+
+```sh
+bash tests/sql-harness/run.sh
+CASE_FILTER=sessions bash tests/sql-harness/run.sh
+KEEP_HARNESS=1 bash tests/sql-harness/run.sh   # keep containers for debugging
+```
+
+See [`tests/sql-harness/README.md`](tests/sql-harness/README.md) for adding cases.
+
 ### Contributing
 
 Contributions are welcome, please open a pull request with your changes and make

@@ -10,7 +10,6 @@ class ReplaceIntoSQLRewriter extends AbstractSQLRewriter
         foreach ($this->splitStatements($sql) as $statement) {
             $statement = trim($statement);
 
-            // Skip empty statements
             if (empty($statement)) {
                 continue;
             }
@@ -23,79 +22,94 @@ class ReplaceIntoSQLRewriter extends AbstractSQLRewriter
 
     private function convertStatement(string $statement): string
     {
-        // Replace backticks with double quotes for PostgreSQL compatibility
+        $quotedStyle = strpos($statement, '`') !== false;
         $statement = str_replace('`', '"', $statement);
 
-        // Find index positions for the SQL components
-        $insertIndex = strpos($statement, 'REPLACE INTO');
-        $columnsStartIndex = strpos($statement, '(');
-        $columnsEndIndex = strpos($statement, ')');
-        $valuesIndex = strpos($statement, 'VALUES');
+        $insertIndex = stripos($statement, 'REPLACE INTO');
+        $valuesIndex = stripos($statement, 'VALUES');
+        if ($insertIndex === false || $valuesIndex === false) {
+            return $statement;
+        }
 
-        // Extract SQL components
-        $tableSection = trim(substr($statement, $insertIndex, $columnsStartIndex - $insertIndex));
-        $valuesSection = trim(substr($statement, $valuesIndex, strlen($statement) - $valuesIndex));
-        $columnsSection = trim(substr($statement, $columnsStartIndex, $columnsEndIndex - $columnsStartIndex + 1));
+        $tableAndColumns = trim(substr($statement, $insertIndex, $valuesIndex - $insertIndex));
+        $columnsStartIndex = strpos($tableAndColumns, '(');
+        $columnsEndIndex = strrpos($tableAndColumns, ')');
+        if ($columnsStartIndex === false || $columnsEndIndex === false) {
+            return $statement;
+        }
 
-        // Extract and clean up column names
-        $updateCols = array_map(
-            'trim',
-            explode(',', substr($columnsSection, 1, strlen($columnsSection) - 2))
-        );
+        $tableSection = str_replace('REPLACE INTO', 'INSERT INTO', trim(substr($tableAndColumns, 0, $columnsStartIndex)));
+        $columnsSection = trim(substr($tableAndColumns, $columnsStartIndex, $columnsEndIndex - $columnsStartIndex + 1));
+        $valuesSection = trim(substr($statement, $valuesIndex));
 
-        // Choose a primary key for ON CONFLICT
-        $primaryKey = $this->choosePrimaryKey($updateCols);
+        $updateCols = array_map(function ($col) {
+            return trim($col, " \t\n\r\"");
+        }, SQLRewriteUtils::splitTopLevel(substr($columnsSection, 1, -1), ','));
 
-        // SWAP REPLACE INTO for INSERT INTO
-        $tableSection = str_replace('REPLACE INTO', 'INSERT INTO', $tableSection);
+        $tableName = trim($tableSection);
+        $tableName = preg_replace('/^INSERT\s+INTO\s+/i', '', $tableName);
+        $tableName = trim($tableName, " \t\n\r\"");
 
-        // Construct the PostgreSQL ON CONFLICT DO UPDATE section
-        $updateSection = $this->buildUpdateSection($updateCols, $primaryKey);
+        $primaryKey = $this->choosePrimaryKey($tableName, $updateCols);
 
-        // Construct the PostgreSQL query
-        $postgresSQL = sprintf(
-            '%s %s %s ON CONFLICT (%s) DO UPDATE SET %s',
-            $tableSection,
-            $columnsSection,
-            $valuesSection,
-            $primaryKey,
-            $updateSection
-        );
+        if (preg_match('/wc_admin_note_actions$/i', $tableName)) {
+            // This table only has an auto-increment action_id. A REPLACE with no
+            // conflicting unique key inserts a new row in MySQL.
+            $postgresSQL = sprintf('%s %s %s', $tableSection, $columnsSection, $valuesSection);
+        } else {
+            $updateSection = $this->buildUpdateSection($updateCols, $primaryKey, $quotedStyle);
+            $conflictKey = $quotedStyle ? '"' . $primaryKey . '"' : $primaryKey;
+            $postgresSQL = sprintf(
+                '%s %s %s ON CONFLICT (%s) DO UPDATE SET %s',
+                $tableSection,
+                $columnsSection,
+                $valuesSection,
+                $conflictKey,
+                $updateSection
+            );
+        }
 
         return $this->appendReturning($postgresSQL);
     }
 
-    private function choosePrimaryKey(array $updateCols): string
+    private function choosePrimaryKey(string $tableName, array $updateCols): string
     {
-        if (in_array('option_name', $updateCols)) {
+        if (preg_match('/woocommerce_sessions$/i', $tableName)) {
+            return 'session_key';
+        }
+        if (in_array('option_name', $updateCols, true)) {
             return 'option_name';
         }
-
-        if (in_array('meta_name', $updateCols)) {
+        if (in_array('meta_name', $updateCols, true)) {
             return 'meta_name';
         }
-
+        if (in_array('meta_key', $updateCols, true) && preg_match('/sitemeta$/i', $tableName)) {
+            return 'meta_key';
+        }
         return $updateCols[0] ?? '';
     }
 
-    private function buildUpdateSection(array $updateCols, string $primaryKey): string
+    private function buildUpdateSection(array $updateCols, string $primaryKey, bool $quotedStyle): string
     {
-        $updateSection = '';
-
+        $quote = function (string $col) use ($quotedStyle): string {
+            return $quotedStyle ? '"' . $col . '"' : $col;
+        };
+        $parts = [];
         foreach ($updateCols as $col) {
             if ($col !== $primaryKey) {
-                $updateSection .= ', ';
-                $updateSection .= "$col = EXCLUDED.$col";
+                $parts[] = $quote($col) . ' = EXCLUDED.' . $quote($col);
             }
         }
+        if (empty($parts)) {
+            $parts[] = $quote($primaryKey) . ' = EXCLUDED.' . $quote($primaryKey);
+        }
 
-        // trim any preceding commas
-        return ltrim($updateSection, ', ');
+        return implode(', ', $parts);
     }
 
     private function appendReturning(string $postgresSQL): string
     {
-        if (false !== strpos($postgresSQL, 'RETURNING')) {
+        if (false !== stripos($postgresSQL, 'RETURNING')) {
             return $postgresSQL;
         }
 
@@ -104,7 +118,6 @@ class ReplaceIntoSQLRewriter extends AbstractSQLRewriter
             return $postgresSQL . ' RETURNING *';
         }
 
-        // Splice the SQL string together with 'RETURNING *'
         return substr($postgresSQL, 0, $endOfStatement) . ' RETURNING *' . substr($postgresSQL, $endOfStatement);
     }
 
@@ -139,7 +152,6 @@ class ReplaceIntoSQLRewriter extends AbstractSQLRewriter
         return $statements;
     }
 
-    // finds semicolons that aren't in variables
     private function findSemicolon($sql)
     {
         $quoteOpened = false;

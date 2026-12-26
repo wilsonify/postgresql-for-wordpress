@@ -10,22 +10,43 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
         $sql = $this->original();
 
+        // MySQL INSERT ... SET col = value, ... -> INSERT ... (cols) VALUES (...).
+        if (preg_match('/^(\s*INSERT\s+(?:IGNORE\s+)?INTO\s+`?[a-zA-Z0-9_]+`?)\s+SET\s+(.+)$/is', $sql, $m)) {
+            $assignments = SQLRewriteUtils::splitTopLevel($m[2], ',');
+            $cols = [];
+            $vals = [];
+            foreach ($assignments as $assignment) {
+                $parts = SQLRewriteUtils::splitTopLevelKeyword($assignment, '=');
+                if (count($parts) !== 2) {
+                    // Fallback for assignments without spaces around "=".
+                    $parts = explode('=', $assignment, 2);
+                }
+                if (count($parts) !== 2) {
+                    continue;
+                }
+                $cols[] = trim($parts[0]);
+                $vals[] = trim($parts[1]);
+            }
+            if (!empty($cols)) {
+                $sql = $m[1] . ' (' . implode(', ', $cols) . ') VALUES (' . implode(', ', $vals) . ')';
+            }
+        }
+
         // Those are used when we need to set the date to now() in gmt time
         $sql = str_replace("'0000-00-00 00:00:00'", 'now() AT TIME ZONE \'gmt\'', $sql);
-
-        $sql = str_replace("utc_timestamp()", "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
+        $sql = str_replace('utc_timestamp()', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
 
         // Multiple values group when calling INSERT INTO don't always work
-        if (false !== strpos($sql, $wpdb->options) && false !== strpos($sql, '), (')) {
+        if (isset($wpdb->options) && false !== strpos($sql, $wpdb->options) && false !== strpos($sql, '), (')) {
             $sql = $this->splitMultipleValues($sql);
         }
 
-        // Swap ON DUPLICATE KEY SYNTAX
-        if (false !== strpos($sql, self::ON_DUPLICATE_KEY)) {
+        // Swap ON DUPLICATE KEY SYNTAX. Handle IGNORE separately.
+        if (false !== stripos($sql, self::ON_DUPLICATE_KEY)) {
             $sql = $this->rewriteOnDuplicateKey($sql);
-        } elseif (0 === strpos($sql, 'INSERT IGNORE')) {
-            // Note: Requires PostgreSQL 9.5
-            $sql = 'INSERT' . substr($sql, 13) . ' ON CONFLICT DO NOTHING';
+        } elseif (preg_match('/^\s*INSERT\s+IGNORE\b/i', $sql)) {
+            $sql = preg_replace('/^\s*INSERT\s+IGNORE\b/i', 'INSERT', $sql, 1);
+            $sql = $this->insertBeforeReturningOrEnd($sql, ' ON CONFLICT DO NOTHING');
         }
 
         // To avoid Encoding errors when inserting data coming from outside
@@ -36,10 +57,22 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         return $this->appendReturning($sql);
     }
 
+    private function insertBeforeReturningOrEnd(string $sql, string $clause): string
+    {
+        $endOfStatement = $this->findSemicolon($sql);
+        if ($endOfStatement === false) {
+            return rtrim($sql) . $clause;
+        }
+        return substr($sql, 0, $endOfStatement) . $clause . substr($sql, $endOfStatement);
+    }
+
     private function splitMultipleValues(string $sql): string
     {
-        $pattern = '/INSERT INTO.+VALUES/';
+        $pattern = '/INSERT INTO.+?VALUES/i';
         preg_match($pattern, $sql, $matches);
+        if (!isset($matches[0])) {
+            return $sql;
+        }
         $insert = $matches[0];
 
         return str_replace('), (', ');' . $insert . '(', $sql);
@@ -52,7 +85,6 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         foreach ($this->splitStatements($sql) as $statement) {
             $statement = trim($statement);
 
-            // Skip empty statements
             if (empty($statement)) {
                 continue;
             }
@@ -65,46 +97,87 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
     private function convertStatement(string $statement): string
     {
-        // Replace backticks with double quotes for PostgreSQL compatibility
         $statement = str_replace('`', '"', $statement);
 
-        // Find index positions for the SQL components
-        $insertIndex = strpos($statement, 'INSERT INTO');
-        $valuesIndex = strpos($statement, 'VALUES');
-        $onDuplicateKeyIndex = strpos($statement, self::ON_DUPLICATE_KEY);
+        $insertIndex = stripos($statement, 'INSERT INTO');
+        $valuesIndex = stripos($statement, 'VALUES');
+        $onDuplicateKeyIndex = stripos($statement, self::ON_DUPLICATE_KEY);
+        if ($insertIndex === false || $valuesIndex === false || $onDuplicateKeyIndex === false) {
+            return $statement;
+        }
 
-        // Extract SQL components
         $tableSection = trim(substr($statement, $insertIndex, $valuesIndex - $insertIndex));
         $valuesSection = trim(substr($statement, $valuesIndex, $onDuplicateKeyIndex - $valuesIndex));
-        $updateSection = trim(str_replace(self::ON_DUPLICATE_KEY, '', substr($statement, $onDuplicateKeyIndex)));
+        $updateSection = trim(substr($statement, $onDuplicateKeyIndex + strlen(self::ON_DUPLICATE_KEY)));
 
-        // Extract and clean up column names from the update section
-        $updateCols = array_map(function ($col) {
-            return trim(explode('=', $col)[0]);
-        }, explode(',', $updateSection));
+        $updateCols = [];
+        $assignments = [];
+        foreach (SQLRewriteUtils::splitTopLevel($updateSection, ',') as $assignment) {
+            $assignment = trim($assignment);
+            if ($assignment === '') {
+                continue;
+            }
+            $parts = SQLRewriteUtils::splitTopLevelKeyword($assignment, '=');
+            if (count($parts) !== 2) {
+                $parts = explode('=', $assignment, 2);
+            }
+            if (count($parts) !== 2) {
+                continue;
+            }
+            $col = trim($parts[0], " \t\n\r\"");
+            $rhs = trim($parts[1]);
+            // MySQL VALUES(col) refers to the value proposed for insertion.
+            $rhs = preg_replace('/\bVALUES\s*\(\s*"?([a-zA-Z0-9_]+)"?\s*\)/i', 'EXCLUDED."$1"', $rhs);
+            if (preg_match('/^EXCLUDED\."?([a-zA-Z0-9_]+)"?$/', $rhs, $m)) {
+                $rhs = 'EXCLUDED."' . $m[1] . '"';
+            }
+            $updateCols[] = $col;
+            $assignments[] = '"' . $col . '" = ' . $rhs;
+        }
 
-        // Construct the PostgreSQL ON CONFLICT DO UPDATE section
-        $primaryKey = $this->choosePrimaryKey($updateCols);
-        $updateSection = implode(', ', array_map(fn ($col) => "$col = EXCLUDED.$col", $updateCols));
+        $primaryKey = $this->choosePrimaryKey($tableSection, $updateCols);
 
-        // Construct the PostgreSQL query
         return sprintf(
-            '%s %s ON CONFLICT (%s) DO UPDATE SET %s',
+            '%s %s ON CONFLICT ("%s") DO UPDATE SET %s',
             $tableSection,
             $valuesSection,
             $primaryKey,
-            $updateSection
+            implode(', ', $assignments)
         );
     }
 
-    private function choosePrimaryKey(array $updateCols): string
+    private function choosePrimaryKey(string $tableSection, array $updateCols): string
     {
-        if (in_array('option_name', $updateCols)) {
+        if (preg_match('/woocommerce_sessions/i', $tableSection)) {
+            return 'session_key';
+        }
+
+        if (in_array('option_name', $updateCols, true)) {
             return 'option_name';
         }
 
-        if (in_array('meta_name', $updateCols)) {
+        if (in_array('meta_name', $updateCols, true)) {
             return 'meta_name';
+        }
+
+        // WordPress/WooCommerce tables with well-known unique keys.
+        if (preg_match('/wp_options\b/i', $tableSection)) {
+            return 'option_name';
+        }
+        if (preg_match('/wp_sitemeta\b/i', $tableSection)) {
+            return 'meta_key';
+        }
+        if (preg_match('/wp_termmeta\b/i', $tableSection)) {
+            return 'meta_id';
+        }
+        if (preg_match('/wp_postmeta\b/i', $tableSection)) {
+            return 'meta_id';
+        }
+        if (preg_match('/wp_usermeta\b/i', $tableSection)) {
+            return 'umeta_id';
+        }
+        if (preg_match('/wp_commentmeta\b/i', $tableSection)) {
+            return 'meta_id';
         }
 
         return $updateCols[0] ?? '';
@@ -112,7 +185,7 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
     private function appendReturning(string $sql): string
     {
-        if (false !== strpos($sql, 'RETURNING')) {
+        if (false !== stripos($sql, 'RETURNING')) {
             return $sql;
         }
 
@@ -121,7 +194,6 @@ class InsertSQLRewriter extends AbstractSQLRewriter
             return $sql . ' RETURNING *';
         }
 
-        // Splice the SQL string together with 'RETURNING *'
         return substr($sql, 0, $endOfStatement) . ' RETURNING *' . substr($sql, $endOfStatement);
     }
 
@@ -156,7 +228,6 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         return $statements;
     }
 
-    // finds semicolons that aren't in variables
     private function findSemicolon($sql)
     {
         $quoteOpened = false;

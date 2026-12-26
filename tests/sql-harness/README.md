@@ -1,0 +1,29 @@
+# SQL compatibility harness
+
+This harness runs the same SQL through MySQL 8 and through pg4wp's rewriters
+against PostgreSQL. It catches translation errors and wrong results without
+installing WordPress.
+
+Requirements: Docker, and a PHP CLI with the `pgsql` extension. On Windows,
+run it from WSL where PHP and Docker are available.
+
+```bash
+bash tests/sql-harness/run.sh
+CASE_FILTER=sessions bash tests/sql-harness/run.sh
+KEEP_HARNESS=1 bash tests/sql-harness/run.sh   # keep containers for debugging
+```
+
+The script starts throwaway `postgres:16-alpine` and `mysql:8.4` containers on
+ports `15432` and `13306`, runs `tests/sql-harness/run.php`, and removes the
+containers on exit. Each case is independent: setup statements and steps run
+on MySQL as written and on PostgreSQL after `pg4wp_rewrite()`.
+
+Add a case in `cases.php`. Set `ordered` when the query has `ORDER BY`, and
+`compare: false` with `expect_pg_rows` or `expect_pg_row_count` for metadata
+queries where MySQL and PostgreSQL return different server-specific metadata.
+
+Steps use one MySQL connection per case, so session state such as
+`SQL_CALC_FOUND_ROWS`/`FOUND_ROWS()` and `LAST_INSERT_ID()` behaves as it does
+in WordPress. MySQL 8.4 ignores `SQL_CALC_FOUND_ROWS`; that case checks pg4wp's
+total count directly. Cases currently cover 42 scenarios; extend this file when
+a new WordPress or WooCommerce query shape appears.

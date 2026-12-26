@@ -2,275 +2,177 @@
 
 class AlterTableSQLRewriter extends AbstractSQLRewriter
 {
-    private const TEXT = ' text';
-    private $stringReplacements = [
-        ' tinytext'        => self::TEXT,
-        ' mediumtext'    => self::TEXT,
-        ' longtext'        => self::TEXT,
-        ' unsigned'        => ' ',
-        'gmt datetime NOT NULL default \'0000-00-00 00:00:00\''    => 'gmt timestamp NOT NULL DEFAULT timezone(\'gmt\'::text, now())',
-        'default \'0000-00-00 00:00:00\''    => 'DEFAULT now()',
-        '\'0000-00-00 00:00:00\''    => 'now()',
-        ' datetime'        => ' timestamp',
-        ' DEFAULT CHARACTER SET utf8mb4' => '',
-        ' DEFAULT CHARACTER SET utf8'    => '',
-
-        // For WPMU (starting with WP 3.2)
-        " enum('0','1')"    => ' smallint',
-        ' COLLATE utf8mb4_unicode_520_ci'    => '',
-        ' COLLATE utf8_general_ci'    => '',
-        ' CHARACTER SET utf8' => '',
-        ' DEFAULT CHARSET=utf8' => '',
-
-        // For flash-album-gallery plugin
-        ' tinyint'        => ' smallint'
-    ];
-
     public function rewrite(): string
     {
-        $sql = $this->original();
+        $sql = trim($this->original());
+        $sql = preg_replace('/\s+USING\s+(?:BTREE|HASH)/i', '', $sql);
+        $sql = preg_replace('/\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\s*\(\s*\d*\s*\))?/i', '', $sql);
+        $sql = preg_replace('/\s+CHARACTER SET\s+[a-zA-Z0-9_]+/i', '', $sql);
+        $sql = preg_replace('/\s+COLLATE\s+[a-zA-Z0-9_]+/i', '', $sql);
+        $sql = preg_replace('/\s+COMMENT\s+(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")/i', '', $sql);
 
-        $sql = $this->rewriteNumericType($sql);
-        $sql = $this->rewriteColumnsWithProtectedNames($sql);
+        // Extract table name once.
+        if (!preg_match('/^ALTER\s+TABLE\s+(`?[a-zA-Z0-9_.]+`?)\s+(.*)$/is', $sql, $m)) {
+            return $sql;
+        }
+        $table = trim($m[1], '`"');
+        $body = trim($m[2]);
 
-        if (str_contains($sql, 'ADD INDEX') || str_contains($sql, 'ADD UNIQUE INDEX')) {
-            $sql = $this->rewriteAddIndex($sql);
-        } elseif (str_contains($sql, 'CHANGE COLUMN')) {
-            $sql = $this->rewriteChangeColumn($sql);
-        } elseif (str_contains($sql, 'ALTER COLUMN')) {
-            $sql = $this->rewriteAlterColumn($sql);
-        } elseif (str_contains($sql, 'ADD COLUMN')) {
-            $sql = $this->rewriteAddColumn($sql);
-        } elseif (str_contains($sql, 'ADD KEY') || str_contains($sql, 'ADD UNIQUE KEY')) {
-            $sql = $this->rewriteAddKey($sql);
-        } elseif (str_contains($sql, 'DROP INDEX')) {
-            $sql = $this->rewriteDropIndex($sql);
-        } elseif (str_contains($sql, 'DROP PRIMARY KEY')) {
-            $sql = $this->rewriteDropPrimaryKey($sql);
+        // ADD INDEX / ADD UNIQUE INDEX / ADD KEY / ADD UNIQUE KEY.
+        if (preg_match('/^ADD\s+(UNIQUE\s+)?(?:INDEX|KEY)\s+(`?[a-zA-Z0-9_]+`?)?\s*(?:USING\s+\w+\s*)?\((.*)\)\s*;?$/is', $body, $im)) {
+            $unique = trim($im[1]) !== '' ? 'UNIQUE ' : '';
+            $index = trim($im[2], '`"');
+            if ($index === '') {
+                $index = 'idx';
+            }
+            $columns = preg_replace(['/`/', '/"/', '/\(\d+\)/'], '', $im[3]);
+            return "CREATE {$unique}INDEX IF NOT EXISTS {$table}_{$index} ON {$table} ({$columns})";
         }
 
+        // DROP INDEX / DROP KEY.
+        if (preg_match('/^(?:DROP\s+(?:INDEX|KEY))\s+(`?[a-zA-Z0-9_]+`?)\s*;?$/is', $body, $dm)) {
+            $index = trim($dm[1], '`"');
+            return "DROP INDEX IF EXISTS {$table}_{$index}";
+        }
+
+        // DROP PRIMARY KEY.
+        if (preg_match('/^DROP\s+PRIMARY\s+KEY\s*;?$/is', $body)) {
+            return "ALTER TABLE {$table} DROP CONSTRAINT IF EXISTS {$table}_pkey;";
+        }
+
+        // ADD PRIMARY KEY.
+        if (preg_match('/^ADD\s+PRIMARY\s+KEY\s*(?:`?[a-zA-Z0-9_]+`?\s*)?\((.*)\)\s*;?$/is', $body, $pm)) {
+            $columns = preg_replace(['/`/', '/"/'], '', $pm[1]);
+            return "ALTER TABLE {$table} ADD PRIMARY KEY ({$columns});";
+        }
+
+        // ADD [COLUMN].
+        if (preg_match('/^ADD\s+(?:COLUMN\s+)?(.*)$/is', $body, $am)) {
+            $colBody = $this->normalizeColumnDefinition($am[1]);
+            // PostgreSQL: ADD COLUMN [IF NOT EXISTS]. Strip AFTER/FIRST.
+            $colBody = preg_replace('/\s+(?:AFTER\s+\S+|FIRST)\s*;?$/i', '', $colBody);
+            return 'ALTER TABLE ' . $table . ' ADD COLUMN ' . rtrim($colBody, "; \t\n\r") . ';';
+        }
+
+        // CHANGE [COLUMN] old new type...
+        if (preg_match('/^CHANGE\s+(?:COLUMN\s+)?(`?[a-zA-Z0-9_]+`?)\s+(`?[a-zA-Z0-9_]+`?)\s+(.*)$/is', $body, $cm)) {
+            $old = trim($cm[1], '`"');
+            $new = trim($cm[2], '`"');
+            $definition = $this->normalizeColumnDefinition($new . ' ' . $cm[3]);
+            $definition = preg_replace('/\s+(?:AFTER\s+\S+|FIRST)\s*;?$/i', '', $definition);
+            $newName = $this->quoteIdentifier($new);
+            $parts = preg_split('/\s+/', trim($definition), 2);
+            if (count($parts) === 2) {
+                $definition = $newName . ' ' . $parts[1];
+            }
+            $sql = "ALTER TABLE {$table} ALTER COLUMN {$old} TYPE " . $this->extractType($definition) . ";";
+            $sql .= " ALTER TABLE {$table} " . $this->typeClauses($table, $old, $definition, true) . ";";
+            if ($old !== $new) {
+                $sql .= " ALTER TABLE {$table} RENAME COLUMN {$old} TO {$newName};";
+            }
+            return $sql;
+        }
+
+        // MODIFY [COLUMN] col type...
+        if (preg_match('/^MODIFY\s+(?:COLUMN\s+)?(`?[a-zA-Z0-9_]+`?)\s+(.*)$/is', $body, $mm)) {
+            $col = trim($mm[1], '`"');
+            $definition = $this->normalizeColumnDefinition($col . ' ' . $mm[2]);
+            $definition = preg_replace('/\s+(?:AFTER\s+\S+|FIRST)\s*;?$/i', '', $definition);
+            $type = $this->extractType($definition);
+            $sql = "ALTER TABLE {$table} ALTER COLUMN {$col} TYPE {$type}";
+            $clauses = $this->typeClauses($table, $col, $definition, false);
+            if ($clauses !== '') {
+                $sql .= ', ' . $clauses;
+            }
+            return $sql . ';';
+        }
+
+        // ALTER COLUMN ... SET DEFAULT ... / DROP DEFAULT / TYPE ...
+        if (preg_match('/^ALTER\s+COLUMN\s+/i', $body)) {
+            $body = $this->replaceTypesInText($body);
+            return "ALTER TABLE {$table} {$body}";
+        }
+
+        // Generic pass-through after type cleanup.
+        return "ALTER TABLE {$table} " . $this->replaceTypesInText($body);
+    }
+
+    private function quoteIdentifier(string $name): string
+    {
+        $name = trim($name, '`"');
+        $reserved = ['order', 'key', 'default', 'end', 'time', 'date', 'timestamp', 'group', 'user', 'select', 'from', 'where', 'table', 'limit', 'offset', 'desc', 'asc'];
+        return in_array(strtolower($name), $reserved, true) ? '"' . $name . '"' : $name;
+    }
+
+    private function normalizeColumnDefinition(string $definition): string
+    {
+        // Remove table-level index/constraint fragments that dbDelta can put in
+        // an ADD COLUMN statement by mistake.
+        $definition = trim($definition);
+        $definition = preg_replace('/\s+AFTER\s+\S+/i', '', $definition);
+        $definition = preg_replace('/\s+FIRST\b/i', '', $definition);
+        $definition = preg_replace('/\s+UNSIGNED\b/i', '', $definition);
+        $definition = preg_replace('/\s+ZEROFILL\b/i', '', $definition);
+        $definition = preg_replace('/\s+CHARACTER SET\s+[a-zA-Z0-9_]+/i', '', $definition);
+        $definition = preg_replace('/\s+COLLATE\s+[a-zA-Z0-9_]+/i', '', $definition);
+        $definition = preg_replace('/\s+COMMENT\s+(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")/i', '', $definition);
+        $definition = $this->replaceTypesInText($definition);
+        // Quote reserved column names at the start.
+        if (preg_match('/^(`?[a-zA-Z0-9_]+`?)(\s+.*)$/s', $definition, $m)) {
+            $col = $this->quoteIdentifier($m[1]);
+            $definition = $col . $m[2];
+        }
+        return $definition;
+    }
+
+    private function replaceTypesInText(string $sql): string
+    {
+        $replacements = [
+            ' tinytext' => ' text',
+            ' mediumtext' => ' text',
+            ' longtext' => ' text',
+            ' mediumblob' => ' bytea',
+            ' longblob' => ' bytea',
+            ' tinyblob' => ' bytea',
+            ' blob' => ' bytea',
+            ' tinyint' => ' smallint',
+            ' mediumint' => ' integer',
+            ' datetime' => ' timestamp',
+            ' year' => ' integer',
+        ];
+        $sql = str_ireplace(array_keys($replacements), array_values($replacements), $sql);
+        $sql = preg_replace('/\b(bigint|int|integer|smallint|double|decimal|float)\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\)/i', '$1', $sql);
+        $sql = preg_replace('/\bdouble\b(?!\s+precision)/i', 'double precision', $sql);
+        $sql = preg_replace('/\b(?:var)?binary\s*\(\s*\d+\s*\)/i', 'bytea', $sql);
+        $sql = preg_replace('/\bbit\s*\(\s*\d+\s*\)/i', 'smallint', $sql);
+        $sql = preg_replace("/\\b(?:tiny|medium|long)?(?:enum|set)\\s*\\((?:[^()']|'(?:[^']|'')*')*\\)/i", 'text', $sql);
+        $sql = str_ireplace("'0000-00-00 00:00:00'", 'now()', $sql);
+        $sql = preg_replace('/\bAUTO_INCREMENT\b/i', '', $sql);
         return $sql;
     }
 
-    private function rewriteAddIndex(string $sql): string
+    private function extractType(string $definition): string
     {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+ADD (UNIQUE |)INDEX\s+([^\s]+)\s+\(((?:[^\(\)]+|\([^\(\)]+\))+)\)/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $unique = $matches[2];
-            $index = $matches[3];
-            $columns = $matches[4];
-
-            // Remove prefix indexing
-            // Rarely used and apparently unnecessary for current uses
-            $columns = preg_replace('/\([^\)]*\)/', '', $columns);
-
-            // Workaround for index name duplicate
-            $index = $table . '_' . $index;
-
-            // Add backticks around index name and column name, and include IF NOT EXISTS clause
-            $sql = "CREATE {$unique}INDEX IF NOT EXISTS `{$index}` ON `{$table}` (`{$columns}`)";
+        // Definition starts with column name, then type (possibly varchar(10)).
+        if (preg_match('/^`?"?[a-zA-Z0-9_]+`?"?\s+([a-zA-Z]+(?:\s+precision)?(?:\s*\([^)]*\))?)/', $definition, $m)) {
+            return $m[1];
         }
-
-        return $sql;
+        return 'text';
     }
 
-    private function rewriteChangeColumn(string $sql): string
+    private function typeClauses(string $table, string $column, string $definition, bool $includeType): string
     {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+CHANGE COLUMN\s+([^\s]+)\s+([^\s]+)\s+([^ ]+)( unsigned|)\s*(NOT NULL|)\s*(default (.+)|)/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $col = $matches[2];
-            $newname = $matches[3];
-            $type = strtolower($matches[4]);
-            if(isset($this->stringReplacements[$type])) {
-                $type = $this->stringReplacements[$type];
-            }
-            $notnull = $matches[6];
-            $default = $matches[7];
-            $defval = $matches[8];
-            if(isset($this->stringReplacements[$defval])) {
-                $defval = $this->stringReplacements[$defval];
-            }
-            $newq = "ALTER TABLE $table ALTER COLUMN $col TYPE $type";
-            if(!empty($notnull)) {
-                $newq .= ", ALTER COLUMN $col SET NOT NULL";
-            }
-            if(!empty($default)) {
-                $newq .= ", ALTER COLUMN $col SET DEFAULT $defval";
-            }
-            if($col != $newname) {
-                $newq .= ";ALTER TABLE $table RENAME COLUMN $col TO $newname;";
-            }
-            $sql = $newq;
+        $clauses = [];
+        if (preg_match('/\bNOT\s+NULL\b/i', $definition)) {
+            $clauses[] = "ALTER COLUMN {$column} SET NOT NULL";
+        } elseif (preg_match('/\bNULL\b/i', $definition)) {
+            $clauses[] = "ALTER COLUMN {$column} DROP NOT NULL";
         }
-
-        return $sql;
-    }
-
-    private function rewriteAlterColumn(string $sql): string
-    {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+ALTER COLUMN\s+/';
-
-        if(1 === preg_match($pattern, $sql)) {
-            // Translate default values
-            $sql = str_replace(
-                array_keys($this->stringReplacements),
-                array_values($this->stringReplacements),
-                $sql
-            );
+        if (preg_match('/\bDEFAULT\s+(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"|[^\s,;]+)/i', $definition, $dm)) {
+            $clauses[] = "ALTER COLUMN {$column} SET DEFAULT {$dm[1]}";
+        } elseif (preg_match('/\bDEFAULT\s+NULL\b/i', $definition)) {
+            $clauses[] = "ALTER COLUMN {$column} DROP DEFAULT";
         }
-
-        return $sql;
-    }
-
-    private function rewriteAddColumn(string $sql): string
-    {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+([^\s]+)\s+([^ ]+)( unsigned|)\s+(NOT NULL|)\s*(default (.+)|)/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $col = $matches[2];
-            $type = strtolower($matches[3]);
-            if(isset($this->stringReplacements[$type])) {
-                $type = $this->stringReplacements[$type];
-            }
-            $notnull = $matches[5];
-            $default = $matches[6];
-            $defval = $matches[7];
-            if(isset($this->stringReplacements[$defval])) {
-                $defval = $this->stringReplacements[$defval];
-            }
-            $newq = "ALTER TABLE $table ADD COLUMN $col $type";
-            if(!empty($default)) {
-                $newq .= " DEFAULT $defval";
-            }
-            if(!empty($notnull)) {
-                $newq .= " NOT NULL";
-            }
-            $sql = $newq;
-        }
-
-        return $sql;
-    }
-
-    private function rewriteAddKey(string $sql): string
-    {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+ADD (UNIQUE |)KEY\s+([^\s]+)\s+\(((?:[^\(\)]+|\([^\(\)]+\))+)\)/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $unique = $matches[2];
-            $index = $matches[3];
-            $columns = $matches[4];
-
-            // Remove prefix indexing
-            // Rarely used and apparently unnecessary for current uses
-            $columns = preg_replace('/\([^\)]*\)/', '', $columns);
-
-            // Workaround for index name duplicate
-            $index = $table . '_' . $index;
-            $sql = "CREATE {$unique}INDEX $index ON $table ($columns)";
-        }
-
-        return $sql;
-    }
-
-    private function rewriteDropIndex(string $sql): string
-    {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+DROP INDEX\s+([^\s]+)/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $index = $matches[2];
-            $sql = "DROP INDEX {$table}_{$index}";
-        }
-
-        return $sql;
-    }
-
-    private function rewriteDropPrimaryKey(string $sql): string
-    {
-        $pattern = '/ALTER TABLE\s+(\w+)\s+DROP PRIMARY KEY/';
-
-        if(1 === preg_match($pattern, $sql, $matches)) {
-            $table = $matches[1];
-            $sql = "ALTER TABLE {$table} DROP CONSTRAINT {$table}_pkey";
-        }
-
-        return $sql;
-    }
-
-    private function rewriteNumericType($sql)
-    {
-        // Numeric types in MySQL which need to be rewritten
-        $numeric_types = ["bigint", "int", "integer", "smallint", "mediumint", "tinyint", "double", "decimal"];
-        $numeric_types_imploded = implode('|', $numeric_types);
-
-        // Prepare regex pattern to match 'type(x)'
-        $pattern = "/(" . $numeric_types_imploded . ")\(\d+\)/";
-
-        // Execute type find & replace
-        $sql = preg_replace_callback($pattern, function ($matches) {
-            return $matches[1];
-        }, $sql);
-
-        // bigint
-        $pattern = '/bigint(\(\d+\))?([ ]*NOT NULL)?[ ]*auto_increment/i';
-        preg_match($pattern, $sql, $matches);
-        if($matches) {
-            $sql = preg_replace($pattern, 'bigserial', $sql);
-        }
-
-        // int
-        $pattern = '/int(\(\d+\))?([ ]*NOT NULL)?[ ]*auto_increment/i';
-        preg_match($pattern, $sql, $matches);
-        if($matches) {
-            $sql = preg_replace($pattern, 'serial', $sql);
-        }
-
-        // smallint
-        $pattern = '/smallint(\(\d+\))?([ ]*NOT NULL)?[ ]*auto_increment/i';
-        preg_match($pattern, $sql, $matches);
-        if($matches) {
-            $sql = preg_replace($pattern, 'smallserial', $sql);
-        }
-
-        // Handle for numeric and decimal -- being replaced with serial
-        $numeric_patterns = ['/numeric(\(\d+\))?([ ]*NOT NULL)?[ ]*auto_increment/i', '/decimal(\(\d+\))?([ ]*NOT NULL)?[ ]*auto_increment/i'];
-        foreach($numeric_patterns as $pattern) {
-            preg_match($pattern, $sql, $matches);
-            if($matches) {
-                $sql = preg_replace($pattern, 'serial', $sql);
-            }
-        }
-
-        return $sql;
-    }
-
-    private function rewriteColumnsWithProtectedNames($sql)
-    {
-        // Splitting the SQL statement into parts before "(", inside "(", and after ")"
-        if (preg_match('/^(CREATE TABLE IF NOT EXISTS|CREATE TABLE|ALTER TABLE)\s+([^\s]+)\s*\((.*)\)(.*)$/is', $sql, $matches)) {
-            $prefix = $matches[1] . ' ' . $matches[2] . ' (';
-            $columnsAndKeys = $matches[3];
-            $suffix = ')' . $matches[4];
-
-            $regex = '/(?:^|\s*,\s*)(\b(?:timestamp|date|time|default)\b)\s*(?=\s+\w+)/i';
-
-            // Callback function to add quotes around protected column names
-            $callback = function($matches) {
-                $whitespace = str_replace($matches[1], "", $matches[0]);
-                return $whitespace . '"' . $matches[1] . '"';
-            };
-
-            // Replace protected column names with quoted versions within columns and keys part
-            $columnsAndKeys = preg_replace_callback($regex, $callback, $columnsAndKeys);
-            return $prefix . $columnsAndKeys . $suffix;
-        }
-
-        return $sql;
+        return implode(', ', $clauses);
     }
 }

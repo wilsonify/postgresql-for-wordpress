@@ -315,7 +315,7 @@ final class rewriteTest extends TestCase
         SQL;
 
         $expected = <<<SQL
-            CREATE TABLE wp_yoast_migrations (
+            CREATE TABLE IF NOT EXISTS wp_yoast_migrations (
                 id serial NOT NULL,
                 version varchar(191),
                 PRIMARY KEY (id)
@@ -484,7 +484,7 @@ final class rewriteTest extends TestCase
         SQL;
 
         $expected = <<<SQL
-            SELECT p."ID" , p.post_date_gmt FROM wp_posts p 
+            SELECT p."ID" FROM wp_posts p 
             WHERE post_type='scheduled-action' 
             AND p.post_status IN ('pending') 
             AND p.post_modified_gmt <= '2023-11-27 14:23:34' 
@@ -750,7 +750,7 @@ final class rewriteTest extends TestCase
         SQL;
 
         $expected = <<<SQL
-            SELECT DISTINCT meta_key FROM wp_gf_entry_meta WHERE form_id=2 AND meta_key ~ '^[0-9]+(\.[0-9]+)?$'
+            SELECT DISTINCT meta_key FROM wp_gf_entry_meta WHERE form_id=2 AND meta_key ~* '^[0-9]+(\.[0-9]+)?$'
         SQL;
 
         $postgresql = pg4wp_rewrite($sql);

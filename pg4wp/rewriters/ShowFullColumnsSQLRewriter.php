@@ -6,33 +6,24 @@ class ShowFullColumnsSQLRewriter extends AbstractSQLRewriter
     {
         $sql = $this->original();
         $table = $this->extractTableNameFromShowColumns($sql);
+        if (!$table) {
+            return 'SELECT NULL::text AS "Field" WHERE false';
+        }
         return $this->generatePostgresShowColumns($table);
     }
 
-    /**
-     * Extracts table name from a "SHOW FULL COLUMNS" SQL statement.
-     *
-     * @param string $sql The SQL statement
-     * @return string|null The table name if found, or null otherwise
-     */
     protected function extractTableNameFromShowColumns($sql)
     {
-        $pattern = "/SHOW FULL COLUMNS FROM ['\"`]?([^'\"`]+)['\"`]?/i";
+        $pattern = "/SHOW FULL COLUMNS (?:FROM|IN) ['\"`]?([^'\"`\s;]+)['\"`]?/i";
         if (preg_match($pattern, $sql, $matches)) {
-            return $matches[1];
+            return trim($matches[1], " \t\n\r\0\x0B;");
         }
         return null;
     }
 
-    /**
-     * Generates a PostgreSQL-compatible SQL query to mimic MySQL's "SHOW FULL COLUMNS".
-     *
-     * @param string $tableName The table name
-     * @param string $schema The schema name
-     * @return string The generated SQL query
-     */
     public function generatePostgresShowColumns($tableName, $schema = "public")
     {
+        $tableName = str_replace("'", "''", (string) $tableName);
         return <<<SQL
             SELECT
                 a.attname AS "Field",
@@ -50,13 +41,11 @@ class ShowFullColumnsSQLRewriter extends AbstractSQLRewriter
                 '' AS "Extra",
                 'select,insert,update,references' AS "Privileges",
                 d.description AS "Comment"
-            FROM
-                pg_catalog.pg_attribute a
+            FROM pg_catalog.pg_attribute a
                 LEFT JOIN pg_catalog.pg_description d ON (a.attrelid = d.objoid AND a.attnum = d.objsubid)
                 LEFT JOIN pg_catalog.pg_attrdef ad ON (a.attrelid = ad.adrelid AND a.attnum = ad.adnum)
                 LEFT JOIN pg_catalog.pg_index i ON (a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey))
-            WHERE
-                a.attnum > 0
+            WHERE a.attnum > 0
                 AND NOT a.attisdropped
                 AND a.attrelid = (
                     SELECT c.oid
@@ -65,8 +54,7 @@ class ShowFullColumnsSQLRewriter extends AbstractSQLRewriter
                     WHERE c.relname = '$tableName'
                     AND n.nspname = '$schema'
                 )
-            ORDER BY
-                a.attnum;
+            ORDER BY a.attnum
         SQL;
     }
 }
