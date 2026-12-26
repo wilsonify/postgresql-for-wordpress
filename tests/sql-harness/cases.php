@@ -417,6 +417,36 @@ return [
         ],
     ],
     [
+        'name' => 'alter_table_modify_column',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_modify',
+            'CREATE TABLE wp_test_modify (id int NOT NULL AUTO_INCREMENT, sku varchar(10) NOT NULL, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_modify (sku) VALUES ('a')",
+        ],
+        'steps' => [
+            'ALTER TABLE wp_test_modify MODIFY COLUMN sku varchar(40) NOT NULL',
+            'SELECT sku FROM wp_test_modify WHERE id = 1',
+        ],
+    ],
+    [
+        'name' => 'show_table_status_and_status',
+        'setup' => $itemsSetup,
+        'sql' => "SHOW TABLE STATUS LIKE 'wp_test_items'",
+        'compare' => false,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'show_status_like',
+        'sql' => "SHOW STATUS LIKE 'Threads_connected'",
+        'compare' => false,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'set_session_sql_mode',
+        'sql' => "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE'",
+        'compare' => false,
+    ],
+    [
         'name' => 'explain_select',
         'setup' => $itemsSetup,
         'sql' => 'EXPLAIN SELECT sku FROM wp_test_items WHERE id = 1',

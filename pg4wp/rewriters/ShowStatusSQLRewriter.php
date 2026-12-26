@@ -5,19 +5,29 @@ class ShowStatusSQLRewriter extends AbstractSQLRewriter
     public function rewrite(): string
     {
         $sql = $this->original();
-        $variable = null;
-        if (preg_match("/SHOW\s+(?:GLOBAL\s+|SESSION\s+)?STATUS\s+LIKE\s+(['\"])(.*?)\\1/i", $sql, $matches)) {
-            $variable = str_replace("''", "'", $matches[2]);
+        $filter = null;
+        if (preg_match("/SHOW\\s+(?:GLOBAL\\s+|SESSION\\s+)?STATUS\\s+LIKE\\s+(['\"])(.*?)\\1/i", $sql, $matches)) {
+            $filter = str_replace("''", "'", $matches[2]);
         }
 
-        // WordPress and plugins mostly use SHOW STATUS to read server
-        // information. PostgreSQL exposes pg_stat_activity but not the MySQL
-        // variable names, so return an empty but correctly shaped result.
-        if ($variable !== null) {
-            $escaped = str_replace("'", "''", $variable);
+        $rows = [
+            'Threads_connected' => "(SELECT COUNT(*)::text FROM pg_stat_activity)",
+            'Uptime' => "(EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time())))::bigint::text",
+            'Questions' => "(SELECT COALESCE(SUM(xact_commit + xact_rollback), 0)::text FROM pg_stat_database)",
+            'Connections' => "(SELECT COALESCE(SUM(numbackends), 0)::text FROM pg_stat_database)",
+        ];
+
+        $selected = [];
+        foreach ($rows as $name => $expression) {
+            if ($filter === null || fnmatch(strtolower($filter), strtolower($name))) {
+                $selected[] = "SELECT '{$name}' AS \"Variable_name\", {$expression} AS \"Value\"";
+            }
+        }
+
+        if (empty($selected)) {
             return "SELECT NULL::text AS \"Variable_name\", NULL::text AS \"Value\" WHERE false";
         }
 
-        return "SELECT NULL::text AS \"Variable_name\", NULL::text AS \"Value\" WHERE false";
+        return implode(' UNION ALL ', $selected);
     }
 }

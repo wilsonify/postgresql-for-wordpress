@@ -4,48 +4,50 @@ class ShowTableStatusSQLRewriter extends AbstractSQLRewriter
 {
     public function rewrite(): string
     {
-        return $this->generatePostgresShowTableStatus();
-    }
+        $sql = $this->original();
+        $schema = 'public';
+        $like = null;
 
+        if (preg_match("/SHOW\\s+TABLE\\s+STATUS(?:\\s+FROM\\s+`?([a-zA-Z0-9_]+)`?)?\\s+LIKE\\s+(['\"])(.*?)\\2/i", $sql, $m)) {
+            if (!empty($m[1])) {
+                $schema = $m[1];
+            }
+            $like = str_replace("''", "'", $m[3]);
+        }
 
-    /**
-     * Generates a PostgreSQL-compatible SQL query to mimic MySQL's "SHOW TABLE STATUS".
-     *
-     * @return string The generated SQL query
-     */
-    public function generatePostgresShowTableStatus($schema = "public")
-    {
-        return <<<SQL
-        SELECT
-            'Postgres' AS Engine,
-            cls.relname AS TableName,
-            NULL AS Version,
-            NULL AS Row_format,
-            cls.reltuples AS Rows,
-            NULL AS Avg_row_length,
-            pg_size_pretty(pg_relation_size(cls.oid)) AS Data_length,
-            NULL AS Max_data_length,
-            pg_size_pretty(pg_indexes_size(cls.oid)) AS Index_length,
-            NULL AS Data_free,
-            NULL AS Auto_increment,
-            NULL AS Create_time,
-            NULL AS Update_time,
-            NULL AS Check_time,
-            'UTF8' AS Table_collation,
-            NULL AS Checksum,
-            NULL AS Create_options,
-            obj_description(cls.oid) AS Comment
+        $likeClause = '';
+        if ($like !== null) {
+            $likeClause = " AND cls.relname LIKE '" . str_replace("'", "''", $like) . "'";
+        }
+        $schema = str_replace("'", "''", $schema);
+
+        return "SELECT
+            'Postgres' AS \"Engine\",
+            cls.relname AS \"Name\",
+            NULL AS \"Version\",
+            NULL AS \"Row_format\",
+            GREATEST(ROUND(cls.reltuples), 0)::bigint AS \"Rows\",
+            NULL AS \"Avg_row_length\",
+            pg_relation_size(cls.oid) AS \"Data_length\",
+            NULL AS \"Max_data_length\",
+            pg_indexes_size(cls.oid) AS \"Index_length\",
+            NULL AS \"Data_free\",
+            NULL AS \"Auto_increment\",
+            NULL AS \"Create_time\",
+            NULL AS \"Update_time\",
+            NULL AS \"Check_time\",
+            'utf8mb4_unicode_ci' AS \"Collation\",
+            NULL AS \"Checksum\",
+            NULL AS \"Create_options\",
+            obj_description(cls.oid) AS \"Comment\"
         FROM
             pg_class cls
         JOIN
             pg_namespace nsp ON cls.relnamespace = nsp.oid
         WHERE
             cls.relkind = 'r'
-            AND nsp.nspname NOT LIKE 'pg_%'
-            AND nsp.nspname != 'information_schema'
-            AND nsp.nspname = '$schema'
+            AND nsp.nspname = '{$schema}'{$likeClause}
         ORDER BY
-            cls.relname ASC;
-        SQL;
+            cls.relname ASC";
     }
 }
