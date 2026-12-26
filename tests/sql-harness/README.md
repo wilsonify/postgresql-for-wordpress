@@ -19,11 +19,18 @@ containers on exit. Each case is independent: setup statements and steps run
 on MySQL as written and on PostgreSQL after `pg4wp_rewrite()`.
 
 Add a case in `cases.php`. Set `ordered` when the query has `ORDER BY`, and
-`compare: false` with `expect_pg_rows` or `expect_pg_row_count` for metadata
-queries where MySQL and PostgreSQL return different server-specific metadata.
+`compare: false` with `expect_pg_rows`, `expect_pg_row_count`, or
+`expect_pg_row_count_min` for metadata queries where MySQL and PostgreSQL return
+different server-specific metadata. Set `allow_mysql_error` when MySQL itself
+rejects a query that WordPress or WooCommerce still sends (for example
+`DISTINCT ... ORDER BY` on a column that is not in the select list).
 
 Steps use one MySQL connection per case, so session state such as
 `SQL_CALC_FOUND_ROWS`/`FOUND_ROWS()` and `LAST_INSERT_ID()` behaves as it does
 in WordPress. MySQL 8.4 ignores `SQL_CALC_FOUND_ROWS`; that case checks pg4wp's
-total count directly. Cases currently cover 49 scenarios; extend this file when
-a new WordPress or WooCommerce query shape appears.
+total count directly. Cases currently cover 59 scenarios, including
+non-strict `GROUP BY` select wrapping, `SUM(meta_value)` casts, uppercase and
+lowercase core `ID` references, string-literal aliases, `information_schema`
+table sizes, `SHOW KEYS`, `SQL_BIG_SELECTS`, and unknown `SET SESSION`
+variables; extend this file when a new WordPress or WooCommerce query shape
+appears.

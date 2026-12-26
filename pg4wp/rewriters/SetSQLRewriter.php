@@ -10,7 +10,7 @@ class SetSQLRewriter extends AbstractSQLRewriter
             return "SET NAMES 'utf8'";
         }
 
-        if (preg_match('/^SET\s+(?:SESSION\s+|GLOBAL\s+)?(?:sql_mode|SQL_SAFE_UPDATES|FOREIGN_KEY_CHECKS|UNIQUE_CHECKS)\b/i', $sql)) {
+        if (preg_match('/^SET\s+(?:SESSION\s+|GLOBAL\s+)?(?:sql_mode|SQL_SAFE_UPDATES|SQL_BIG_SELECTS|MAX_JOIN_SIZE|SQL_NOTES|SQL_AUTO_IS_NULL|SQL_QUOTE_SHOW_CREATE|SQL_WARNINGS|GROUP_CONCAT_MAX_LEN|FOREIGN_KEY_CHECKS|UNIQUE_CHECKS)\b/i', $sql)) {
             // These MySQL session settings have no PostgreSQL equivalent.
             // PostgreSQL has no MySQL SQL modes; returning a successful no-op
             // keeps plugins that save their preferences working.
@@ -31,6 +31,14 @@ class SetSQLRewriter extends AbstractSQLRewriter
 
         if (preg_match('/^SET\s+autocommit\s*=\s*(0|1|ON|OFF)/i', $sql, $m)) {
             return ((strtoupper($m[1]) === '0' || strtoupper($m[1]) === 'OFF') ? 'START TRANSACTION' : 'COMMIT');
+        }
+
+        // Drop other MySQL-only session/global variables instead of failing.
+        if (preg_match('/^SET\s+(?:SESSION\s+|GLOBAL\s+)([a-zA-Z_][a-zA-Z0-9_]*)/i', $sql, $sm)) {
+            $pgVars = ['search_path', 'timezone', 'time_zone', 'statement_timeout', 'lock_timeout', 'work_mem', 'client_encoding', 'datestyle', 'standard_conforming_strings', 'session_replication_role'];
+            if (!in_array(strtolower($sm[1]), $pgVars, true)) {
+                return 'SELECT 1';
+            }
         }
 
         // Generic SET statement: PostgreSQL accepts many standard settings.

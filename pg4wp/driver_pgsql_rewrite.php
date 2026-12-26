@@ -18,10 +18,13 @@ function createSQLRewriter(string $sql): AbstractSQLRewriter
     $sql = ltrim($sql);
     // Keep the longer SHOW forms before SHOW TABLES / SHOW COLUMNS, and
     // DESCRIBE before DESC.
-    $pattern = '/^(SELECT|INSERT|REPLACE INTO|UPDATE|DELETE|DESCRIBE|DESC\b|EXPLAIN|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW FULL COLUMNS|SHOW COLUMNS|SHOW INDEX|SHOW VARIABLES|SHOW STATUS|SHOW TABLES|SHOW TABLE STATUS|OPTIMIZE TABLE|SET|START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\b/i';
+    $pattern = '/^(SELECT|INSERT|REPLACE INTO|UPDATE|DELETE|DESCRIBE|DESC\b|EXPLAIN|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW FULL COLUMNS|SHOW COLUMNS|SHOW INDEX|SHOW KEYS|SHOW VARIABLES|SHOW STATUS|SHOW TABLES|SHOW TABLE STATUS|OPTIMIZE TABLE|SET|START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\b/i';
     if (preg_match($pattern, $sql, $matches)) {
         // Convert to a format suitable for class names (e.g., "SHOW TABLES" becomes "ShowTables")
         $type = str_replace(' ', '', ucwords(str_replace('_', ' ', strtolower($matches[1]))));
+        if ($type === 'ShowKeys') {
+            $type = 'ShowIndex';
+        }
         $className = $type . 'SQLRewriter';
 
         if (class_exists($className)) {
@@ -193,23 +196,63 @@ function cleanAndCapitalize($sql)
     }, $sql);
     // Remove remaining backticks inside identifiers.
     $sql = str_replace('`', '', $sql);
-    // Field names with CAPITALS need special handling
+    // WordPress uses uppercase ID columns (ID, comment_ID, post_ID, ...).
+    // Quote them as identifiers without touching string literals or already
+    // quoted identifiers.
     if (false !== strpos($sql, 'ID')) {
-        $patterns = [
-            '/ID([^ ])/' => 'ID $1',
-            '/ID$/' => 'ID ',
-            '/\(ID/' => '( ID',
-            '/,ID/' => ', ID',
-            '/[0-9a-zA-Z_]+ID/' => '"$0"',
-            '/\.ID/' => '."ID"',
-            '/[\s]ID /' => ' "ID" ',
-            '/"ID "/' => ' "ID" '
-        ];
-        foreach ($patterns as $pattern => $replacement) {
-            $sql = preg_replace($pattern, $replacement, $sql);
-        }
+        $sql = quoteUppercaseIdIdentifiers($sql);
     }
     return $sql;
+}
+
+function quoteUppercaseIdIdentifiers(string $sql): string
+{
+    $result = '';
+    $len = strlen($sql);
+    $quote = null;
+
+    for ($i = 0; $i < $len; $i++) {
+        $char = $sql[$i];
+
+        if ($quote !== null) {
+            $result .= $char;
+            if ($char === $quote) {
+                if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                    $result .= $sql[++$i];
+                    continue;
+                }
+                if ($i > 0 && $sql[$i - 1] === '\\') {
+                    continue;
+                }
+                $quote = null;
+            }
+            continue;
+        }
+
+        if ($char === "'" || $char === '"') {
+            $quote = $char;
+            $result .= $char;
+            continue;
+        }
+
+        if (preg_match('/[A-Za-z_]/', $char)) {
+            $start = $i;
+            while ($i + 1 < $len && preg_match('/[A-Za-z0-9_]/', $sql[$i + 1])) {
+                $i++;
+            }
+            $token = substr($sql, $start, $i - $start + 1);
+            if (preg_match('/^(?:[A-Za-z0-9_]*_)?ID$/', $token)) {
+                $result .= '"' . $token . '"';
+            } else {
+                $result .= $token;
+            }
+            continue;
+        }
+
+        $result .= $char;
+    }
+
+    return $result;
 }
 
 /**

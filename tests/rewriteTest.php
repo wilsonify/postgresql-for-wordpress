@@ -255,7 +255,7 @@ final class rewriteTest extends TestCase
                 user_id BIGINT NOT NULL,
                 page_id BIGINT NOT NULL,
                 type VARCHAR(100) NOT NULL,
-                PRIMARY KEY  ( "ID" )
+                PRIMARY KEY  ("ID")
             );
         SQL;
 
@@ -536,7 +536,7 @@ final class rewriteTest extends TestCase
 
         $expected = <<<SQL
             CREATE TABLE IF NOT EXISTS wp_cmplz_cookiebanners (
-                 "ID"  int NOT NULL DEFAULT nextval('wp_cmplz_cookiebanners_seq'::text),
+                "ID" int NOT NULL DEFAULT nextval('wp_cmplz_cookiebanners_seq'::text),
                 banner_version int NOT NULL,
                 "default" int NOT NULL
             );

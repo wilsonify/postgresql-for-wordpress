@@ -429,6 +429,102 @@ return [
         ],
     ],
     [
+        'name' => 'select_nonstrict_group_by',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_group_by',
+            'CREATE TABLE wp_test_group_by (grp varchar(10) NOT NULL, val varchar(10) NOT NULL, n int NOT NULL)',
+            "INSERT INTO wp_test_group_by (grp, val, n) VALUES ('a', 'same', 1), ('a', 'same', 2), ('b', 'other', 4)",
+        ],
+        'steps' => [
+            "SET SESSION sql_mode = ''",
+            'SELECT grp, val, SUM(n) AS total FROM wp_test_group_by GROUP BY grp ORDER BY grp',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_sum_meta_value',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_sum_meta',
+            'CREATE TABLE wp_test_sum_meta (meta_value text)',
+            "INSERT INTO wp_test_sum_meta (meta_value) VALUES ('2'), ('3')",
+        ],
+        'sql' => 'SELECT SUM(meta_value) AS total FROM wp_test_sum_meta',
+        'compare' => false,
+        'expect_pg_rows' => [['5']],
+    ],
+    [
+        'name' => 'select_posts_uppercase_id',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_posts_id',
+            'CREATE TABLE wp_test_posts_id (ID int NOT NULL, post_date datetime NOT NULL, PRIMARY KEY (ID))',
+            "INSERT INTO wp_test_posts_id (ID, post_date) VALUES (1, '2024-03-15 00:00:00')",
+        ],
+        'sql' => 'SELECT posts.ID, COUNT(DISTINCT posts.ID) AS c FROM wp_test_posts_id AS posts WHERE posts.ID = 1 GROUP BY posts.ID',
+    ],
+    [
+        'name' => 'select_information_schema_table_sizes',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_sizes',
+            'CREATE TABLE wp_test_sizes (id int NOT NULL)',
+        ],
+        'sql' => "SELECT TABLE_NAME AS 'table', TABLE_ROWS AS 'rows', SUM(data_length + index_length) as 'bytes' FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'wordpress' AND TABLE_NAME IN ('wp_test_sizes') GROUP BY TABLE_NAME;",
+        'compare' => false,
+        'allow_mysql_error' => true,
+        'expect_pg_row_count' => 1,
+    ],
+    [
+        'name' => 'select_information_schema_wc_table_sizes',
+        'sql' => "SELECT table_name AS 'name', engine AS 'engine', round( ( data_length / 1024 / 1024 ), 2 ) 'data', round( ( index_length / 1024 / 1024 ), 2 ) 'index' FROM information_schema.TABLES WHERE table_schema = 'wordpress' ORDER BY name ASC;",
+        'compare' => false,
+        'expect_pg_row_count_min' => 1,
+    ],
+    [
+        'name' => 'show_keys',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_keys',
+            'CREATE TABLE wp_test_keys (id int NOT NULL, slug varchar(20) NOT NULL, KEY slug_idx (slug))',
+        ],
+        'sql' => 'SHOW KEYS FROM wp_test_keys',
+        'compare' => false,
+        'expect_pg_row_count_min' => 1,
+    ],
+    [
+        'name' => 'select_single_quoted_aliases',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_alias',
+            'CREATE TABLE wp_test_alias (grp varchar(10) NOT NULL, n int NOT NULL)',
+            "INSERT INTO wp_test_alias (grp, n) VALUES ('a', 1), ('a', 2), ('b', 4)",
+        ],
+        'sql' => "SELECT grp AS 'group_name', SUM(n) AS 'total' FROM wp_test_alias GROUP BY grp ORDER BY grp",
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_lowercase_posts_id',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_posts',
+            'CREATE TABLE wp_posts (ID int NOT NULL, post_date datetime NOT NULL, PRIMARY KEY (ID))',
+            "INSERT INTO wp_posts (ID, post_date) VALUES (1, '2024-03-15 00:00:00'), (2, '2024-03-16 00:00:00')",
+        ],
+        'sql' => 'SELECT COUNT(posts.id) AS c, MAX(post_date) AS d FROM wp_posts AS posts',
+    ],
+    [
+        'name' => 'select_distinct_order_by_expression',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_posts_date',
+            'CREATE TABLE wp_test_posts_date (id int NOT NULL, post_date datetime NOT NULL, post_type varchar(20) NOT NULL)',
+            "INSERT INTO wp_test_posts_date (id, post_date, post_type) VALUES (1, '2024-03-15 00:00:00', 'attachment'), (2, '2024-04-20 00:00:00', 'attachment'), (3, '2025-01-01 00:00:00', 'post')",
+        ],
+        'sql' => "SELECT DISTINCT YEAR(post_date) AS year, MONTH(post_date) AS month FROM wp_test_posts_date WHERE post_type = 'attachment' ORDER BY post_date DESC",
+        'compare' => false,
+        'allow_mysql_error' => true,
+        'expect_pg_row_count' => 2,
+    ],
+    [
+        'name' => 'set_session_sql_big_selects',
+        'sql' => 'SET SESSION SQL_BIG_SELECTS=1',
+        'compare' => false,
+    ],
+    [
         'name' => 'select_count_with_order_by',
         'setup' => [
             'DROP TABLE IF EXISTS wp_test_count_order',

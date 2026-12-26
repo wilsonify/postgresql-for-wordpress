@@ -184,7 +184,7 @@ foreach ($cases as $case) {
     }
 
     $mysqlSteps = run_mysql_steps($steps);
-    if ($mysqlSteps['error'] !== null) {
+    if ($mysqlSteps['error'] !== null && empty($case['allow_mysql_error'])) {
         $errors[] = "MySQL failed: {$mysqlSteps['error']} :: " . implode('; ', $steps);
     }
     foreach ($steps as $index => $sql) {
@@ -215,6 +215,11 @@ foreach ($cases as $case) {
     if (isset($case['expect_pg_row_count'])) {
         if (count($lastPg['rows']) !== $case['expect_pg_row_count']) {
             $errors[] = "PG row count mismatch: expected {$case['expect_pg_row_count']} got " . count($lastPg['rows']);
+        }
+    }
+    if (isset($case['expect_pg_row_count_min'])) {
+        if (count($lastPg['rows']) < $case['expect_pg_row_count_min']) {
+            $errors[] = "PG row count too small: expected at least {$case['expect_pg_row_count_min']} got " . count($lastPg['rows']);
         }
     }
 
