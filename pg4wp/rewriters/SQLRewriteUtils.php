@@ -72,6 +72,59 @@ class SQLRewriteUtils
      *
      * @return string[]
      */
+    public static function findTopLevelKeywordPosition(string $sql, string $keyword, int $offset = 0): ?int
+    {
+        $rawKeyword = trim($keyword);
+        $needle = strtoupper($rawKeyword);
+        $needleLen = strlen($needle);
+        $isWord = (bool) preg_match('/^[A-Za-z0-9_]+$/', $rawKeyword);
+        $quote = null;
+        $depth = 0;
+        $len = strlen($sql);
+
+        for ($i = $offset; $i < $len; $i++) {
+            $char = $sql[$i];
+
+            if ($quote !== null) {
+                if ($char === $quote) {
+                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                        $i++;
+                        continue;
+                    }
+                    if ($i > 0 && $sql[$i - 1] === '\\') {
+                        continue;
+                    }
+                    $quote = null;
+                }
+                continue;
+            }
+
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                continue;
+            }
+
+            if ($char === '(') {
+                $depth++;
+                continue;
+            }
+            if ($char === ')') {
+                $depth--;
+                continue;
+            }
+
+            if ($depth === 0 && strtoupper(substr($sql, $i, $needleLen)) === $needle) {
+                $before = $i > 0 ? $sql[$i - 1] : ' ';
+                $after = $i + $needleLen < $len ? $sql[$i + $needleLen] : ' ';
+                if (!$isWord || (!preg_match('/[A-Za-z0-9_]/', $before) && !preg_match('/[A-Za-z0-9_]/', $after))) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
+    }
+
     public static function splitTopLevelKeyword(string $sql, string $keyword): array
     {
         $parts = [];

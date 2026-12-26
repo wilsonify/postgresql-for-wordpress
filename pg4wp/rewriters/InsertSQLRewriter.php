@@ -10,6 +10,16 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
         $sql = $this->original();
 
+        // MySQL allows INSERT without INTO (Action Scheduler uses it for logs).
+        if (preg_match('/^(\s*INSERT)\s+(.*)$/is', $sql, $im)) {
+            $rest = $im[2];
+            if (!preg_match('/^(?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\s+)*INTO\b/i', $rest)
+                && preg_match('/^((?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\s+)*)(.*)$/is', $rest, $rm)) {
+                $rest = $rm[1] . 'INTO ' . $rm[2];
+            }
+            $sql = $im[1] . ' ' . $rest;
+        }
+
         // MySQL INSERT ... SET col = value, ... -> INSERT ... (cols) VALUES (...).
         if (preg_match('/^(\s*INSERT\s+(?:IGNORE\s+)?INTO\s+`?[a-zA-Z0-9_]+`?)\s+SET\s+(.+)$/is', $sql, $m)) {
             $assignments = SQLRewriteUtils::splitTopLevel($m[2], ',');

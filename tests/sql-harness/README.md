@@ -25,5 +25,5 @@ queries where MySQL and PostgreSQL return different server-specific metadata.
 Steps use one MySQL connection per case, so session state such as
 `SQL_CALC_FOUND_ROWS`/`FOUND_ROWS()` and `LAST_INSERT_ID()` behaves as it does
 in WordPress. MySQL 8.4 ignores `SQL_CALC_FOUND_ROWS`; that case checks pg4wp's
-total count directly. Cases currently cover 46 scenarios; extend this file when
+total count directly. Cases currently cover 49 scenarios; extend this file when
 a new WordPress or WooCommerce query shape appears.

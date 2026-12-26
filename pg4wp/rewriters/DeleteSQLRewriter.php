@@ -34,6 +34,8 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
             $table = $wpdb->sitemeta ?? ($prefix . 'sitemeta');
             $sql = "DELETE FROM {$table} a USING {$table} b WHERE " .
                 '(' . $where . self::OR_CLAUSE . $where2 . ');';
+        } elseif (($joinDelete = $this->rewriteJoinDelete($sql)) !== null) {
+            $sql = $joinDelete;
         } elseif (preg_match('/DELETE\s+([a-zA-Z0-9_]+),\s*([a-zA-Z0-9_]+)\s+FROM\s+([a-zA-Z0-9_' . preg_quote($prefix, '/') . ']+)\s+([a-zA-Z0-9_]+),\s*([a-zA-Z0-9_' . preg_quote($prefix, '/') . ']+)\s+([a-zA-Z0-9_]+)\s+WHERE/i', $sql, $matches)) {
             $sql = $this->rewriteGeneralDelete($sql, $prefix, $matches);
         } else {
@@ -48,6 +50,130 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
         }
 
         return $sql;
+    }
+
+    /**
+     * MySQL multi-table DELETE with JOIN:
+     * DELETE t1, t2 FROM t1 JOIN t2 ON ... WHERE ...
+     * PostgreSQL cannot delete from several tables in one DELETE. Run one
+     * DELETE per target table in data-modifying CTEs; all CTEs use the same
+     * snapshot, so each sees the rows that matched the original join.
+     */
+    private function rewriteJoinDelete(string $sql): ?string
+    {
+        $sql = rtrim(trim($sql), self::TRIMMABLE);
+        if (!preg_match('/^DELETE\s+(.*?)\s+FROM\s+(.*)$/is', $sql, $m)) {
+            return null;
+        }
+        $targetsRaw = trim($m[1]);
+        $rest = trim($m[2]);
+        if (stripos($targetsRaw, 'USING') !== false || preg_match('/\b(LEFT|RIGHT|INNER|CROSS)?\s*JOIN\b/i', $rest) === 0) {
+            return null;
+        }
+
+        $wherePos = SQLRewriteUtils::findTopLevelKeywordPosition($rest, 'WHERE');
+        $where = null;
+        if ($wherePos !== null) {
+            $where = trim(substr($rest, $wherePos + 5));
+            $rest = trim(substr($rest, 0, $wherePos));
+        }
+
+        $segments = preg_split('/\s+(?:(?:INNER|CROSS)\s+)?(?:LEFT|RIGHT)?\s*(?:OUTER\s+)?JOIN\s+/i', $rest);
+        if ($segments === false || count($segments) < 2) {
+            return null;
+        }
+
+        $tables = [];
+        $conditions = [];
+        foreach ($segments as $index => $segment) {
+            $segment = trim($segment);
+            $onPos = $index === 0 ? null : SQLRewriteUtils::findTopLevelKeywordPosition($segment, 'ON');
+            if ($onPos !== null) {
+                $conditions[] = trim(substr($segment, $onPos + 2));
+                $segment = trim(substr($segment, 0, $onPos));
+            }
+            if (!preg_match('/^(`?[a-zA-Z0-9_.]+`?)(?:\s+(?:AS\s+)?(`?[a-zA-Z0-9_]+`?))?$/i', $segment, $tm)) {
+                return null;
+            }
+            $table = trim($tm[1], '`"');
+            $alias = isset($tm[2]) ? trim($tm[2], '`"') : null;
+            if ($alias !== null && in_array(strtoupper($alias), ['ON', 'WHERE', 'JOIN', 'USING', 'SET'], true)) {
+                $alias = null;
+            }
+            $tables[] = ['table' => $table, 'alias' => $alias];
+        }
+
+        if (count($tables) < 2) {
+            return null;
+        }
+
+        $targets = SQLRewriteUtils::splitTopLevel($targetsRaw, ',');
+        $targetIndexes = [];
+        foreach ($targets as $target) {
+            $target = trim($target);
+            $target = preg_replace('/\.\*$/', '', $target);
+            $target = trim($target, '`"');
+            if ($target === '') {
+                continue;
+            }
+            $found = null;
+            foreach ($tables as $index => $table) {
+                if ($table['alias'] !== null && strcasecmp($table['alias'], $target) === 0) {
+                    $found = $index;
+                    break;
+                }
+            }
+            if ($found === null) {
+                foreach ($tables as $index => $table) {
+                    if (strcasecmp($table['table'], $target) === 0) {
+                        $found = $index;
+                        break;
+                    }
+                }
+            }
+            if ($found === null) {
+                return null;
+            }
+            $targetIndexes[$found] = true;
+        }
+        if (empty($targetIndexes)) {
+            return null;
+        }
+
+        $ctes = [];
+        $i = 0;
+        foreach (array_keys($targetIndexes) as $targetIndex) {
+            $targetDecl = $this->tableDecl($tables[$targetIndex]);
+            $using = [];
+            foreach ($tables as $index => $table) {
+                if ($index !== $targetIndex) {
+                    $using[] = $this->tableDecl($table);
+                }
+            }
+            $allConditions = $conditions;
+            if ($where !== null && $where !== '') {
+                $allConditions[] = $where;
+            }
+            $whereSql = '';
+            if (!empty($allConditions)) {
+                $whereSql = ' WHERE ' . implode(' AND ', array_map(fn ($c) => '(' . trim($c) . ')', $allConditions));
+            }
+            $delete = 'DELETE FROM ' . $targetDecl;
+            if (!empty($using)) {
+                $delete .= ' USING ' . implode(', ', $using);
+            }
+            $ctes[] = 'pg4wp_del_' . $i . ' AS (' . $delete . $whereSql . ' RETURNING 1)';
+            $i++;
+        }
+
+        return 'WITH ' . implode(', ', $ctes) . ' SELECT 1';
+    }
+
+    private function tableDecl(array $table): string
+    {
+        return $table['alias'] !== null
+            ? $table['table'] . ' AS ' . $table['alias']
+            : $table['table'];
     }
 
     private function rewriteSingleTableLimit(string $sql): string

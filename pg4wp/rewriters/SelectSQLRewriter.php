@@ -25,10 +25,59 @@ class SelectSQLRewriter extends AbstractSQLRewriter
 
         $sql = $this->rewriteMySQLFunctions($sql);
         $sql = $this->ensureOrderByInSelect($sql);
+        $sql = $this->stripAggregateOnlyOrderBy($sql);
         $sql = $this->normalizeHavingClause($sql);
         $sql = $this->rewriteIntegerBooleans($sql);
 
         return $this->rewriteRowExpressions($sql);
+    }
+
+    /**
+     * MySQL accepts ORDER BY on a pure aggregate query such as
+     * SELECT COUNT(*) FROM ... ORDER BY comment_date_gmt DESC and simply
+     * ignores the ordering. PostgreSQL rejects it because the ordered column
+     * is not in GROUP BY or an aggregate. Remove the top-level ORDER BY when
+     * the query has no GROUP BY and the select list contains only aggregates.
+     */
+    private function stripAggregateOnlyOrderBy(string $sql): string
+    {
+        $fromPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'FROM', 6);
+        if ($fromPos === null) {
+            return $sql;
+        }
+        $selectStart = strpos(strtoupper($sql), 'SELECT');
+        if ($selectStart === false) {
+            return $sql;
+        }
+        $selectEnd = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'FROM', $selectStart + 6);
+        if ($selectEnd === null) {
+            return $sql;
+        }
+        if (SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'GROUP BY', $selectEnd) !== null) {
+            return $sql;
+        }
+        $selectList = substr($sql, $selectStart + 6, $selectEnd - $selectStart - 6);
+        $expressions = SQLRewriteUtils::splitTopLevel($selectList, ',');
+        if (empty($expressions)) {
+            return $sql;
+        }
+        foreach ($expressions as $expression) {
+            if (!preg_match('/\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i', $expression)) {
+                return $sql;
+            }
+        }
+        $orderPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'ORDER BY', $selectEnd);
+        if ($orderPos === null) {
+            return $sql;
+        }
+        $endPos = strlen($sql);
+        foreach (['LIMIT', 'PROCEDURE', 'INTO', 'FOR', 'LOCK'] as $keyword) {
+            $pos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, $keyword, $orderPos + 8);
+            if ($pos !== null && $pos < $endPos) {
+                $endPos = $pos;
+            }
+        }
+        return substr($sql, 0, $orderPos) . substr($sql, $endPos);
     }
 
     private function stripCalcFoundRows(string $sql): string

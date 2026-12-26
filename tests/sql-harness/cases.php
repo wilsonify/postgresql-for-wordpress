@@ -429,6 +429,43 @@ return [
         ],
     ],
     [
+        'name' => 'select_count_with_order_by',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_count_order',
+            'CREATE TABLE wp_test_count_order (id int NOT NULL AUTO_INCREMENT, created_at datetime NOT NULL, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_count_order (created_at) VALUES ('2024-01-01 00:00:00'), ('2024-01-02 00:00:00')",
+        ],
+        'sql' => 'SELECT COUNT(*) FROM wp_test_count_order ORDER BY created_at DESC',
+    ],
+    [
+        'name' => 'insert_without_into',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_insert_log',
+            'CREATE TABLE wp_test_insert_log (id int NOT NULL AUTO_INCREMENT, message varchar(50) NOT NULL, PRIMARY KEY (id))',
+        ],
+        'steps' => [
+            "INSERT wp_test_insert_log (message) VALUES ('no into')",
+            'SELECT message FROM wp_test_insert_log ORDER BY id',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'delete_multi_table_join',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_del_child',
+            'DROP TABLE IF EXISTS wp_test_del_parent',
+            'CREATE TABLE wp_test_del_parent (id int NOT NULL, PRIMARY KEY (id))',
+            'CREATE TABLE wp_test_del_child (id int NOT NULL, parent_id int NOT NULL, PRIMARY KEY (id))',
+            'INSERT INTO wp_test_del_parent (id) VALUES (1), (2)',
+            'INSERT INTO wp_test_del_child (id, parent_id) VALUES (10, 1), (11, 1), (12, 2)',
+        ],
+        'steps' => [
+            'DELETE wp_test_del_child, wp_test_del_parent FROM wp_test_del_child JOIN wp_test_del_parent ON wp_test_del_child.parent_id = wp_test_del_parent.id WHERE wp_test_del_parent.id = 1',
+            'SELECT COUNT(*) FROM wp_test_del_parent',
+            'SELECT COUNT(*) FROM wp_test_del_child',
+        ],
+    ],
+    [
         'name' => 'show_table_status_and_status',
         'setup' => $itemsSetup,
         'sql' => "SHOW TABLE STATUS LIKE 'wp_test_items'",
