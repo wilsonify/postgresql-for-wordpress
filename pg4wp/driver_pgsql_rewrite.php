@@ -1,5 +1,8 @@
 <?php
 
+const PG4WP_SET_CLAUSE = ' SET ';
+const PG4WP_VALUES_CLAUSE = ' VALUES';
+
 // Autoload function to automatically require rewriter classes from the "rewriters" folder
 // and the dedicated exceptions from the "exceptions" folder
 spl_autoload_register(function ($className) {
@@ -17,9 +20,11 @@ function createSQLRewriter(string $sql): AbstractSQLRewriter
 {
     $sql = ltrim($sql);
     // Keep the longer SHOW forms before SHOW TABLES / SHOW COLUMNS, and
-    // DESCRIBE before DESC.
-    $pattern = '/^(SELECT|INSERT|REPLACE INTO|UPDATE|DELETE|DESCRIBE|DESC\b|EXPLAIN|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW FULL COLUMNS|SHOW COLUMNS|SHOW INDEX|SHOW KEYS|SHOW VARIABLES|SHOW STATUS|SHOW TABLES|SHOW TABLE STATUS|OPTIMIZE TABLE|SET|START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\b/i';
-    if (preg_match($pattern, $sql, $matches)) {
+    // DESCRIBE before DESC. Split the statement list into two regexes to keep
+    // each expression simple.
+    $multiWordPattern = '/^(REPLACE INTO|ALTER TABLE|CREATE TABLE|DROP TABLE|SHOW FULL COLUMNS|SHOW COLUMNS|SHOW INDEX|SHOW KEYS|SHOW VARIABLES|SHOW STATUS|SHOW TABLES|SHOW TABLE STATUS|OPTIMIZE TABLE|START TRANSACTION)\b/i';
+    $singleWordPattern = '/^(SELECT|INSERT|UPDATE|DELETE|DESCRIBE|DESC\b|EXPLAIN|SET|BEGIN|COMMIT|ROLLBACK)\b/i';
+    if (preg_match($multiWordPattern, $sql, $matches) || preg_match($singleWordPattern, $sql, $matches)) {
         // Convert to a format suitable for class names (e.g., "SHOW TABLES" becomes "ShowTables")
         $type = str_replace(' ', '', ucwords(str_replace('_', ' ', strtolower($matches[1]))));
         if ($type === 'ShowKeys') {
@@ -38,7 +43,7 @@ function createSQLRewriter(string $sql): AbstractSQLRewriter
 }
 
 
-function pg4wp_rewrite($sql)
+function pg4wpRewrite($sql)
 {
     // Note:  Can be called from constructor before $wpdb is set
     global $wpdb;
@@ -53,16 +58,16 @@ function pg4wp_rewrite($sql)
     switch ($rewriter->type()) {
         case 'Update':
             // This will avoid modifications to anything following ' SET '
-            if (false !== strpos($sql, ' SET ')) {
-                list($sql, $end) = explode(' SET ', $sql, 2);
-                $end = ' SET ' . $end;
+            if (false !== strpos($sql, PG4WP_SET_CLAUSE)) {
+                list($sql, $end) = explode(PG4WP_SET_CLAUSE, $sql, 2);
+                $end = PG4WP_SET_CLAUSE . $end;
             }
             break;
         case 'Insert':
             // This will avoid modifications to anything following ' VALUES'
-            if (false !== strpos($sql, ' VALUES')) {
-                list($sql, $end) = explode(' VALUES', $sql, 2);
-                $end = ' VALUES' . $end;
+            if (false !== strpos($sql, PG4WP_VALUES_CLAUSE)) {
+                list($sql, $end) = explode(PG4WP_VALUES_CLAUSE, $sql, 2);
+                $end = PG4WP_VALUES_CLAUSE . $end;
             }
 
             // When installing, the sequence for table terms has to be updated
@@ -110,7 +115,7 @@ function pg4wp_rewrite($sql)
  */
 function pg4wpCacheInsertId($sql)
 {
-    $pattern = '/INSERT INTO "?([\w_]+)"? \(([^)]+)\)/i';
+    $pattern = '/INSERT INTO "?(\w+)"? \(([^)]+)\)/i';
     preg_match($pattern, $sql, $matches);
 
     if (isset($matches[1])) {
@@ -209,50 +214,52 @@ function quoteUppercaseIdIdentifiers(string $sql): string
 {
     $result = '';
     $len = strlen($sql);
-    $quote = null;
+    $i = 0;
 
-    for ($i = 0; $i < $len; $i++) {
+    while ($i < $len) {
         $char = $sql[$i];
-
-        if ($quote !== null) {
-            $result .= $char;
-            if ($char === $quote) {
-                if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                    $result .= $sql[++$i];
-                    continue;
-                }
-                if ($i > 0 && $sql[$i - 1] === '\\') {
-                    continue;
-                }
-                $quote = null;
-            }
-            continue;
-        }
-
         if ($char === "'" || $char === '"') {
-            $quote = $char;
-            $result .= $char;
+            $end = findQuotedEnd($sql, $i, $char);
+            $result .= substr($sql, $i, $end - $i + 1);
+            $i = $end + 1;
             continue;
         }
-
         if (preg_match('/[A-Za-z_]/', $char)) {
-            $start = $i;
-            while ($i + 1 < $len && preg_match('/[A-Za-z0-9_]/', $sql[$i + 1])) {
-                $i++;
+            $end = $i;
+            while ($end + 1 < $len && preg_match('/\w/', $sql[$end + 1])) {
+                $end++;
             }
-            $token = substr($sql, $start, $i - $start + 1);
-            if (preg_match('/^(?:[A-Za-z0-9_]*_)?ID$/', $token)) {
-                $result .= '"' . $token . '"';
-            } else {
-                $result .= $token;
-            }
+            $token = substr($sql, $i, $end - $i + 1);
+            $result .= preg_match('/^(?:\w*_)?ID$/', $token) ? '"' . $token . '"' : $token;
+            $i = $end + 1;
             continue;
         }
-
         $result .= $char;
+        $i++;
     }
 
     return $result;
+}
+
+function findQuotedEnd(string $sql, int $start, string $quote): int
+{
+    $len = strlen($sql);
+    $i = $start + 1;
+    while ($i < $len) {
+        if ($sql[$i] === $quote) {
+            if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                $i += 2;
+                continue;
+            }
+            if ($i > 0 && $sql[$i - 1] === '\\') {
+                $i++;
+                continue;
+            }
+            return $i;
+        }
+        $i++;
+    }
+    return $len - 1;
 }
 
 /**

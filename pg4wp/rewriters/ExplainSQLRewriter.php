@@ -24,6 +24,8 @@ class ExplainSQLRewriter extends AbstractSQLRewriter
                 case 'REPLACE':
                     $inner = (new ReplaceIntoSQLRewriter($inner))->rewrite();
                     break;
+                default:
+                    break;
             }
             return 'EXPLAIN ' . $inner;
         }

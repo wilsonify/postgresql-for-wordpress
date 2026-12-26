@@ -18,7 +18,7 @@ if (!$pg) {
     exit(2);
 }
 
-function run_mysql(string $sql): array
+function runMysql(string $sql): array
 {
     global $mysqlContainer, $mysqlUser, $mysqlPass, $mysqlDb;
     $descriptors = [
@@ -51,7 +51,7 @@ function run_mysql(string $sql): array
     return ['error' => null, 'rows' => $rows];
 }
 
-function run_mysql_steps(array $steps): array
+function runMysqlSteps(array $steps): array
 {
     global $mysqlContainer, $mysqlUser, $mysqlPass, $mysqlDb;
     $marker = '__PG4WP_STEP_SEP__';
@@ -94,10 +94,10 @@ function run_mysql_steps(array $steps): array
     return ['error' => null, 'steps' => $results];
 }
 
-function run_pg($conn, string $mysqlSql): array
+function runPg($conn, string $mysqlSql): array
 {
     try {
-        $rewritten = pg4wp_rewrite($mysqlSql);
+        $rewritten = pg4wpRewrite($mysqlSql);
     } catch (Throwable $e) {
         return ['error' => 'rewrite error: ' . $e->getMessage(), 'rewritten' => '', 'rows' => []];
     }
@@ -119,27 +119,27 @@ function run_pg($conn, string $mysqlSql): array
     return ['error' => null, 'rewritten' => $rewritten, 'rows' => $rows];
 }
 
-function normalize_rows(array $rows, bool $ordered): array
+function normalizeValue($value): string
+{
+    $value = trim((string) $value);
+    if ($value === 't') {
+        $value = '1';
+    } elseif ($value === 'f') {
+        $value = '0';
+    } elseif (is_numeric($value)) {
+        $number = (float) $value;
+        $value = abs($number - round($number)) < 1e-9
+            ? (string) (int) round($number)
+            : rtrim(rtrim(sprintf('%.8F', $number), '0'), '.');
+    }
+    return $value;
+}
+
+function normalizeRows(array $rows, bool $ordered): array
 {
     $normalized = [];
     foreach ($rows as $row) {
-        $normalized[] = array_map(function ($v) {
-            $v = trim((string) $v);
-            if ($v === 't') {
-                return '1';
-            }
-            if ($v === 'f') {
-                return '0';
-            }
-            if (is_numeric($v)) {
-                $n = (float) $v;
-                if (abs($n - round($n)) < 1e-9) {
-                    return (string) (int) round($n);
-                }
-                return rtrim(rtrim(sprintf('%.8F', $n), '0'), '.');
-            }
-            return $v;
-        }, $row);
+        $normalized[] = array_map('normalizeValue', $row);
     }
     if (!$ordered) {
         sort($normalized);
@@ -147,12 +147,12 @@ function normalize_rows(array $rows, bool $ordered): array
     return $normalized;
 }
 
-function print_rows(array $rows): string
+function printRows(array $rows): string
 {
     return json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 }
 
-$cases = require __DIR__ . '/cases.php';
+$cases = require_once __DIR__ . '/cases.php';
 $pass = 0;
 $fail = 0;
 $filter = getenv('CASE_FILTER') ?: '';
@@ -173,54 +173,49 @@ foreach ($cases as $case) {
     $lastMy = ['rows' => [], 'rewritten' => ''];
 
     foreach ($setup as $sql) {
-        $my = run_mysql($sql);
+        $my = runMysql($sql);
         if ($my['error'] !== null) {
             $errors[] = "MySQL setup failed: {$my['error']} :: $sql";
         }
-        $pgRes = run_pg($pg, $sql);
+        $pgRes = runPg($pg, $sql);
         if ($pgRes['error'] !== null) {
             $errors[] = "PG setup failed: {$pgRes['error']} :: {$pgRes['rewritten']} :: $sql";
         }
     }
 
-    $mysqlSteps = run_mysql_steps($steps);
+    $mysqlSteps = runMysqlSteps($steps);
     if ($mysqlSteps['error'] !== null && empty($case['allow_mysql_error'])) {
         $errors[] = "MySQL failed: {$mysqlSteps['error']} :: " . implode('; ', $steps);
     }
     foreach ($steps as $index => $sql) {
-        $pgRes = run_pg($pg, $sql);
+        $pgRes = runPg($pg, $sql);
         if ($pgRes['error'] !== null) {
             $errors[] = "PG failed: {$pgRes['error']} :: {$pgRes['rewritten']} :: $sql";
         }
         $lastPg = $pgRes;
         if ($mysqlSteps['error'] === null && isset($mysqlSteps['steps'][$index])) {
-            $lastMy = ['rows' => $mysqlSteps['steps'][$index], 'rewritten' => '' ]; 
+            $lastMy = ['rows' => $mysqlSteps['steps'][$index], 'rewritten' => ''];
         }
     }
 
-    if (!empty($case['expect_error_pg'])) {
-        if (empty($errors) || !preg_match('/PG failed|rewrite error/', implode("\n", $errors))) {
-            $errors[] = "Expected a PG failure, but all statements succeeded";
-        }
+    if (!empty($case['expect_error_pg'])
+        && (empty($errors) || !preg_match('/PG failed|rewrite error/', implode("\n", $errors)))) {
+        $errors[] = "Expected a PG failure, but all statements succeeded";
     }
 
     if (isset($case['expect_pg_rows'])) {
-        $expected = normalize_rows($case['expect_pg_rows'], $ordered);
-        $actual = normalize_rows($lastPg['rows'], $ordered);
+        $expected = normalizeRows($case['expect_pg_rows'], $ordered);
+        $actual = normalizeRows($lastPg['rows'], $ordered);
         if ($expected !== $actual) {
-            $errors[] = "PG rows mismatch: expected " . print_rows($expected) . " got " . print_rows($actual);
+            $errors[] = "PG rows mismatch: expected " . printRows($expected) . " got " . printRows($actual);
         }
     }
 
-    if (isset($case['expect_pg_row_count'])) {
-        if (count($lastPg['rows']) !== $case['expect_pg_row_count']) {
-            $errors[] = "PG row count mismatch: expected {$case['expect_pg_row_count']} got " . count($lastPg['rows']);
-        }
+    if (isset($case['expect_pg_row_count']) && count($lastPg['rows']) !== $case['expect_pg_row_count']) {
+        $errors[] = "PG row count mismatch: expected {$case['expect_pg_row_count']} got " . count($lastPg['rows']);
     }
-    if (isset($case['expect_pg_row_count_min'])) {
-        if (count($lastPg['rows']) < $case['expect_pg_row_count_min']) {
-            $errors[] = "PG row count too small: expected at least {$case['expect_pg_row_count_min']} got " . count($lastPg['rows']);
-        }
+    if (isset($case['expect_pg_row_count_min']) && count($lastPg['rows']) < $case['expect_pg_row_count_min']) {
+        $errors[] = "PG row count too small: expected at least {$case['expect_pg_row_count_min']} got " . count($lastPg['rows']);
     }
 
     if (isset($case['expect_pg_column'])) {
@@ -229,18 +224,18 @@ foreach ($cases as $case) {
         foreach ($lastPg['rows'] as $row) {
             $actual[] = $row[$index] ?? null;
         }
-        $actual = normalize_rows(array_map(fn ($v) => [$v], $actual), true);
-        $expected = normalize_rows(array_map(fn ($v) => [$v], $case['expect_pg_column']['values']), true);
+        $actual = normalizeRows(array_map(fn ($v) => [$v], $actual), true);
+        $expected = normalizeRows(array_map(fn ($v) => [$v], $case['expect_pg_column']['values']), true);
         if ($expected !== $actual) {
-            $errors[] = "PG column mismatch: expected " . print_rows($expected) . " got " . print_rows($actual);
+            $errors[] = "PG column mismatch: expected " . printRows($expected) . " got " . printRows($actual);
         }
     }
 
     if ($compare && empty($errors)) {
-        $expected = normalize_rows($lastMy['rows'], $ordered);
-        $actual = normalize_rows($lastPg['rows'], $ordered);
+        $expected = normalizeRows($lastMy['rows'], $ordered);
+        $actual = normalizeRows($lastPg['rows'], $ordered);
         if ($expected !== $actual) {
-            $errors[] = "Result mismatch:\n  mysql: " . print_rows($expected) . "\n  pg:    " . print_rows($actual);
+            $errors[] = "Result mismatch:\n  mysql: " . printRows($expected) . "\n  pg:    " . printRows($actual);
         }
     }
 

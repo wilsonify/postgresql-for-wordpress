@@ -11,38 +11,11 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
         global $wpdb;
 
         $sql = $this->original();
-
-        // Multi-table deletes used by WordPress/WooCommerce.
         $prefix = $wpdb->prefix ?? 'wp_';
-        if (false !== strpos($sql, 'DELETE o1 FROM ')) {
-            $sql = "DELETE FROM $wpdb->options WHERE option_id IN " .
-                "(SELECT o1.option_id FROM $wpdb->options AS o1, $wpdb->options AS o2 " .
-                "WHERE o1.option_name = o2.option_name " .
-                "AND o1.option_id < o2.option_id)";
-        } elseif (preg_match('/DELETE a, b FROM ' . preg_quote($prefix, '/') . 'options a, ' . preg_quote($prefix, '/') . 'options b/', $sql)) {
-            $where = substr($sql, strpos($sql, self::WHERE) + 6);
-            $where = rtrim($where, self::TRIMMABLE);
-            $where = str_replace('AND b.option_value', 'AND b.option_value ~ \'^[0-9]+$\' AND CAST(b.option_value AS BIGINT)', $where);
-            $where2 = strtr($where, ['a.' => 'b.', 'b.' => 'a.']);
-            $sql = "DELETE FROM {$wpdb->options} a USING {$wpdb->options} b WHERE " .
-                '(' . $where . self::OR_CLAUSE . $where2 . ');';
-        } elseif (preg_match('/DELETE a, b FROM ' . preg_quote($prefix, '/') . 'sitemeta a, ' . preg_quote($prefix, '/') . 'sitemeta b/', $sql)) {
-            $where = substr($sql, strpos($sql, self::WHERE) + 6);
-            $where = rtrim($where, self::TRIMMABLE);
-            $where = str_replace('AND b.meta_value', 'AND b.meta_value ~ \'^[0-9]+$\' AND CAST(b.meta_value AS BIGINT)', $where);
-            $where2 = strtr($where, ['a.' => 'b.', 'b.' => 'a.']);
-            $table = $wpdb->sitemeta ?? ($prefix . 'sitemeta');
-            $sql = "DELETE FROM {$table} a USING {$table} b WHERE " .
-                '(' . $where . self::OR_CLAUSE . $where2 . ');';
-        } elseif (($joinDelete = $this->rewriteJoinDelete($sql)) !== null) {
-            $sql = $joinDelete;
-        } elseif (preg_match('/DELETE\s+([a-zA-Z0-9_]+),\s*([a-zA-Z0-9_]+)\s+FROM\s+([a-zA-Z0-9_' . preg_quote($prefix, '/') . ']+)\s+([a-zA-Z0-9_]+),\s*([a-zA-Z0-9_' . preg_quote($prefix, '/') . ']+)\s+([a-zA-Z0-9_]+)\s+WHERE/i', $sql, $matches)) {
-            $sql = $this->rewriteGeneralDelete($sql, $prefix, $matches);
-        } else {
-            // Single-table DELETE ... ORDER BY ... LIMIT is MySQL-specific.
-            $sql = $this->rewriteSingleTableLimit($sql);
-            $sql = preg_replace('/\bREGEXP\b/i', '~*', $sql);
-        }
+
+        $sql = $this->rewriteOptionsOrSitemeta($sql, $prefix)
+            ?? $this->rewriteJoinDelete($sql)
+            ?? $this->rewriteGeneralOrSingle($sql, $prefix);
 
         // Akismet sometimes doesn't write 'comment_ID' with 'ID' in capitals where needed ...
         if (isset($wpdb->comments) && false !== strpos($sql, $wpdb->comments)) {
@@ -50,6 +23,46 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
         }
 
         return $sql;
+    }
+
+    private function rewriteOptionsOrSitemeta(string $sql, string $prefix): ?string
+    {
+        global $wpdb;
+
+        $result = null;
+        if (false !== strpos($sql, 'DELETE o1 FROM ')) {
+            $result = "DELETE FROM $wpdb->options WHERE option_id IN "
+                . "(SELECT o1.option_id FROM $wpdb->options AS o1, $wpdb->options AS o2 "
+                . "WHERE o1.option_name = o2.option_name "
+                . "AND o1.option_id < o2.option_id)";
+        } elseif (preg_match('/DELETE a, b FROM ' . preg_quote($prefix, '/') . 'options a, ' . preg_quote($prefix, '/') . 'options b/', $sql)) {
+            $where = substr($sql, strpos($sql, self::WHERE) + 6);
+            $where = rtrim($where, self::TRIMMABLE);
+            $where = str_replace('AND b.option_value', 'AND b.option_value ~ \'^[0-9]+$\' AND CAST(b.option_value AS BIGINT)', $where);
+            $where2 = strtr($where, ['a.' => 'b.', 'b.' => 'a.']);
+            $result = "DELETE FROM {$wpdb->options} a USING {$wpdb->options} b WHERE "
+                . '(' . $where . self::OR_CLAUSE . $where2 . ');';
+        } elseif (preg_match('/DELETE a, b FROM ' . preg_quote($prefix, '/') . 'sitemeta a, ' . preg_quote($prefix, '/') . 'sitemeta b/', $sql)) {
+            $where = substr($sql, strpos($sql, self::WHERE) + 6);
+            $where = rtrim($where, self::TRIMMABLE);
+            $where = str_replace('AND b.meta_value', 'AND b.meta_value ~ \'^[0-9]+$\' AND CAST(b.meta_value AS BIGINT)', $where);
+            $where2 = strtr($where, ['a.' => 'b.', 'b.' => 'a.']);
+            $table = $wpdb->sitemeta ?? ($prefix . 'sitemeta');
+            $result = "DELETE FROM {$table} a USING {$table} b WHERE "
+                . '(' . $where . self::OR_CLAUSE . $where2 . ');';
+        }
+
+        return $result;
+    }
+
+    private function rewriteGeneralOrSingle(string $sql, string $prefix): string
+    {
+        if (preg_match('/DELETE\s+(\w+),\s*(\w+)\s+FROM\s+(\w+)\s+(\w+),\s*(\w+)\s+(\w+)\s+WHERE/i', $sql, $matches)) {
+            return $this->rewriteGeneralDelete($sql, $prefix, $matches);
+        }
+        // Single-table DELETE ... ORDER BY ... LIMIT is MySQL-specific.
+        $sql = $this->rewriteSingleTableLimit($sql);
+        return preg_replace('/\bREGEXP\b/i', '~*', $sql);
     }
 
     /**
@@ -61,6 +74,19 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
      */
     private function rewriteJoinDelete(string $sql): ?string
     {
+        $parsed = $this->parseJoinDelete($sql);
+        $parts = $parsed !== null ? $this->splitJoinDeleteRest($parsed['rest']) : null;
+        if ($parts === null) {
+            return null;
+        }
+        $targetIndexes = $this->findDeleteTargetIndexes($parsed['targets'], $parts['tables']);
+        return empty($targetIndexes)
+            ? null
+            : $this->buildDeleteCtes($parts['tables'], $targetIndexes, $parts['conditions'], $parsed['where']);
+    }
+
+    private function parseJoinDelete(string $sql): ?array
+    {
         $sql = rtrim(trim($sql), self::TRIMMABLE);
         if (!preg_match('/^DELETE\s+(.*?)\s+FROM\s+(.*)$/is', $sql, $m)) {
             return null;
@@ -70,103 +96,126 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
         if (stripos($targetsRaw, 'USING') !== false || preg_match('/\b(LEFT|RIGHT|INNER|CROSS)?\s*JOIN\b/i', $rest) === 0) {
             return null;
         }
-
-        $wherePos = SQLRewriteUtils::findTopLevelKeywordPosition($rest, 'WHERE');
         $where = null;
+        $wherePos = SQLRewriteUtils::findTopLevelKeywordPosition($rest, 'WHERE');
         if ($wherePos !== null) {
             $where = trim(substr($rest, $wherePos + 5));
             $rest = trim(substr($rest, 0, $wherePos));
         }
+        return ['targets' => $targetsRaw, 'rest' => $rest, 'where' => $where];
+    }
 
+    private function splitJoinDeleteRest(string $rest): ?array
+    {
         $segments = preg_split('/\s+(?:(?:INNER|CROSS)\s+)?(?:LEFT|RIGHT)?\s*(?:OUTER\s+)?JOIN\s+/i', $rest);
         if ($segments === false || count($segments) < 2) {
             return null;
         }
-
         $tables = [];
         $conditions = [];
         foreach ($segments as $index => $segment) {
-            $segment = trim($segment);
-            $onPos = $index === 0 ? null : SQLRewriteUtils::findTopLevelKeywordPosition($segment, 'ON');
-            if ($onPos !== null) {
-                $conditions[] = trim(substr($segment, $onPos + 2));
-                $segment = trim(substr($segment, 0, $onPos));
-            }
-            if (!preg_match('/^(`?[a-zA-Z0-9_.]+`?)(?:\s+(?:AS\s+)?(`?[a-zA-Z0-9_]+`?))?$/i', $segment, $tm)) {
+            $parsed = $this->parseJoinSegment($segment, $index);
+            if ($parsed === null) {
                 return null;
             }
-            $table = trim($tm[1], '`"');
-            $alias = isset($tm[2]) ? trim($tm[2], '`"') : null;
-            if ($alias !== null && in_array(strtoupper($alias), ['ON', 'WHERE', 'JOIN', 'USING', 'SET'], true)) {
-                $alias = null;
+            $tables[] = $parsed['table'];
+            if ($parsed['condition'] !== null) {
+                $conditions[] = $parsed['condition'];
             }
-            $tables[] = ['table' => $table, 'alias' => $alias];
         }
+        return ['tables' => $tables, 'conditions' => $conditions];
+    }
 
-        if (count($tables) < 2) {
+    private function parseJoinSegment(string $segment, int $index): ?array
+    {
+        $segment = trim($segment);
+        $condition = null;
+        $onPos = $index === 0 ? null : SQLRewriteUtils::findTopLevelKeywordPosition($segment, 'ON');
+        if ($onPos !== null) {
+            $condition = trim(substr($segment, $onPos + 2));
+            $segment = trim(substr($segment, 0, $onPos));
+        }
+        if (!preg_match('/^(`?[\w.]+`?)(?:\s+(?:AS\s+)?(`?\w+`?))?$/i', $segment, $tm)) {
             return null;
         }
+        $table = trim($tm[1], '`"');
+        $alias = isset($tm[2]) ? trim($tm[2], '`"') : null;
+        if ($alias !== null && in_array(strtoupper($alias), ['ON', 'WHERE', 'JOIN', 'USING', 'SET'], true)) {
+            $alias = null;
+        }
+        return [
+            'table' => ['table' => $table, 'alias' => $alias],
+            'condition' => $condition,
+        ];
+    }
 
-        $targets = SQLRewriteUtils::splitTopLevel($targetsRaw, ',');
+    private function findDeleteTargetIndexes(string $targetsRaw, array $tables): ?array
+    {
         $targetIndexes = [];
-        foreach ($targets as $target) {
+        foreach (SQLRewriteUtils::splitTopLevel($targetsRaw, ',') as $target) {
             $target = trim($target);
             $target = preg_replace('/\.\*$/', '', $target);
             $target = trim($target, '`"');
             if ($target === '') {
                 continue;
             }
-            $found = null;
-            foreach ($tables as $index => $table) {
-                if ($table['alias'] !== null && strcasecmp($table['alias'], $target) === 0) {
-                    $found = $index;
-                    break;
-                }
-            }
-            if ($found === null) {
-                foreach ($tables as $index => $table) {
-                    if (strcasecmp($table['table'], $target) === 0) {
-                        $found = $index;
-                        break;
-                    }
-                }
-            }
+            $found = $this->findTableIndex($tables, $target);
             if ($found === null) {
                 return null;
             }
             $targetIndexes[$found] = true;
         }
-        if (empty($targetIndexes)) {
-            return null;
-        }
+        return $targetIndexes;
+    }
 
+    private function findTableIndex(array $tables, string $target): ?int
+    {
+        foreach ($tables as $index => $table) {
+            if ($table['alias'] !== null && strcasecmp($table['alias'], $target) === 0) {
+                return $index;
+            }
+        }
+        foreach ($tables as $index => $table) {
+            if (strcasecmp($table['table'], $target) === 0) {
+                return $index;
+            }
+        }
+        return null;
+    }
+
+    private function buildDeleteCtes(array $tables, array $targetIndexes, array $conditions, ?string $where): string
+    {
         $ctes = [];
         $i = 0;
         foreach (array_keys($targetIndexes) as $targetIndex) {
-            $targetDecl = $this->tableDecl($tables[$targetIndex]);
-            $using = [];
-            foreach ($tables as $index => $table) {
-                if ($index !== $targetIndex) {
-                    $using[] = $this->tableDecl($table);
-                }
-            }
-            $allConditions = $conditions;
-            if ($where !== null && $where !== '') {
-                $allConditions[] = $where;
-            }
-            $whereSql = '';
-            if (!empty($allConditions)) {
-                $whereSql = ' WHERE ' . implode(' AND ', array_map(fn ($c) => '(' . trim($c) . ')', $allConditions));
-            }
-            $delete = 'DELETE FROM ' . $targetDecl;
-            if (!empty($using)) {
-                $delete .= ' USING ' . implode(', ', $using);
-            }
-            $ctes[] = 'pg4wp_del_' . $i . ' AS (' . $delete . $whereSql . ' RETURNING 1)';
+            $cteSql = $this->buildDeleteCteSql($tables, $targetIndex, $conditions, $where);
+            $ctes[] = 'pg4wp_del_' . $i . ' AS (' . $cteSql . ' RETURNING 1)';
             $i++;
         }
-
         return 'WITH ' . implode(', ', $ctes) . ' SELECT 1';
+    }
+
+    private function buildDeleteCteSql(array $tables, int $targetIndex, array $conditions, ?string $where): string
+    {
+        $targetDecl = $this->tableDecl($tables[$targetIndex]);
+        $using = [];
+        foreach ($tables as $index => $table) {
+            if ($index !== $targetIndex) {
+                $using[] = $this->tableDecl($table);
+            }
+        }
+        $allConditions = $conditions;
+        if ($where !== null && $where !== '') {
+            $allConditions[] = $where;
+        }
+        $whereSql = empty($allConditions)
+            ? ''
+            : ' WHERE ' . implode(' AND ', array_map(fn ($c) => '(' . trim($c) . ')', $allConditions));
+        $delete = 'DELETE FROM ' . $targetDecl;
+        if (!empty($using)) {
+            $delete .= ' USING ' . implode(', ', $using);
+        }
+        return $delete . $whereSql;
     }
 
     private function tableDecl(array $table): string
@@ -181,33 +230,37 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
         if (stripos($sql, 'LIMIT') === false) {
             return $sql;
         }
-
-        if (preg_match('/^\s*DELETE\s+FROM\s+([^\s]+)\s+(.*?)\s*LIMIT\s+(\d+)(?:\s*,\s*(\d+))?\s*;?\s*$/is', $sql, $m)) {
-            $table = $m[1];
-            $body = trim($m[2]);
-            $offset = isset($m[4]) && $m[4] !== '' ? (int) $m[3] : 0;
-            $limit = isset($m[4]) && $m[4] !== '' ? (int) $m[4] : (int) $m[3];
-            $where = null;
-            $order = null;
-            $pos = stripos($body, 'ORDER BY');
-            if ($pos !== false) {
-                $order = trim(substr($body, $pos + 8));
-                $body = trim(substr($body, 0, $pos));
-            }
-            if (preg_match('/^WHERE\s+(.*)$/is', $body, $wm)) {
-                $where = trim($wm[1]);
-            } elseif ($body !== '') {
-                $where = $body;
-            }
-            $sub = 'SELECT ctid FROM ' . $table
-                . ($where !== null ? ' WHERE ' . $where : '')
-                . ($order !== null ? ' ORDER BY ' . $order : '')
-                . ' LIMIT ' . $limit
-                . ($offset > 0 ? ' OFFSET ' . $offset : '');
-            return 'DELETE FROM ' . $table . ' WHERE ctid IN (' . $sub . ')';
+        if (!preg_match('/^\s*DELETE\s+FROM\s+([^\s]+)\s+(.*?)\s*LIMIT\s+(\d+)(?:\s*,\s*(\d+))?\s*;?\s*$/is', $sql, $m)) {
+            return $sql;
         }
+        $table = $m[1];
+        $body = trim($m[2]);
+        $offset = isset($m[4]) && $m[4] !== '' ? (int) $m[3] : 0;
+        $limit = isset($m[4]) && $m[4] !== '' ? (int) $m[4] : (int) $m[3];
+        [$where, $order] = $this->splitDeleteWhereOrder($body);
+        $sub = 'SELECT ctid FROM ' . $table
+            . ($where !== null ? ' WHERE ' . $where : '')
+            . ($order !== null ? ' ORDER BY ' . $order : '')
+            . ' LIMIT ' . $limit
+            . ($offset > 0 ? ' OFFSET ' . $offset : '');
+        return 'DELETE FROM ' . $table . ' WHERE ctid IN (' . $sub . ')';
+    }
 
-        return $sql;
+    private function splitDeleteWhereOrder(string $body): array
+    {
+        $where = null;
+        $order = null;
+        $pos = stripos($body, 'ORDER BY');
+        if ($pos !== false) {
+            $order = trim(substr($body, $pos + 8));
+            $body = trim(substr($body, 0, $pos));
+        }
+        if (preg_match('/^WHERE\s+(.*)$/is', $body, $wm)) {
+            $where = trim($wm[1]);
+        } elseif ($body !== '') {
+            $where = $body;
+        }
+        return [$where, $order];
     }
 
     private function rewriteGeneralDelete(string $sql, string $prefix, array $matches): string

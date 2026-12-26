@@ -13,7 +13,7 @@ if (!defined('WPINC')) {
 
 require_once __DIR__ . "/../pg4wp/db.php";
 
-final class verifyAgainstStubsTest extends TestCase
+final class VerifyAgainstStubsTest extends TestCase
 {
     public const STUBS_DIRECTORY = __DIR__ . '/stubs';
 
@@ -26,7 +26,7 @@ final class verifyAgainstStubsTest extends TestCase
             // trims it. Compare all other characters exactly.
             $this->assertSame(
                 $this->normalize($data['postgresql']),
-                $this->normalize(pg4wp_rewrite($data['mysql']))
+                $this->normalize(pg4wpRewrite($data['mysql']))
             );
         }
     }

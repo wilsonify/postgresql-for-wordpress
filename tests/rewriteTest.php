@@ -13,14 +13,14 @@ if (!defined('WPINC')) {
 
 require_once __DIR__ . "/../pg4wp/db.php";
 
-final class rewriteTest extends TestCase
+final class RewriteTest extends TestCase
 {
     public function test_it_can_rewrite_users_admin_query()
     {
 
         $sql = 'SELECT COUNT(NULLIF(`meta_value` LIKE \'%"administrator"%\', false)), COUNT(NULLIF(`meta_value` = \'a:0:{}\', false)), COUNT(*) FROM wp_usermeta INNER JOIN wp_users ON user_id = ID WHERE meta_key = \'wp_capabilities\'';
         $expected = 'SELECT COUNT(NULLIF(meta_value ILIKE \'%"administrator"%\', false)) AS count0, COUNT(NULLIF(meta_value = \'a:0:{}\', false)) AS count1, COUNT(*) FROM wp_usermeta INNER JOIN wp_users ON user_id = "ID" WHERE meta_key = \'wp_capabilities\'';
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -30,7 +30,7 @@ final class rewriteTest extends TestCase
 
         $sql = 'SELECT COUNT(id), username FROM users';
         $expected = 'SELECT COUNT(id) AS count0, username FROM users GROUP BY username';
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -38,39 +38,39 @@ final class rewriteTest extends TestCase
     {
         $sql = <<<SQL
             CREATE TABLE wp_itsec_lockouts (
-                lockout_id bigint UNSIGNED NOT NULL AUTO_INCREMENT, 
-                lockout_type varchar(25) NOT NULL, 
-                lockout_start timestamp NOT NULL, 
-                lockout_start_gmt timestamp NOT NULL, 
-                lockout_expire timestamp NOT NULL, 
-                lockout_expire_gmt timestamp NOT NULL, 
-                lockout_host varchar(40), 
-                lockout_user bigint UNSIGNED, 
-                lockout_username varchar(60), 
-                lockout_active int(1) NOT NULL DEFAULT 1, 
-                lockout_context TEXT, 
+                lockout_id bigint UNSIGNED NOT NULL AUTO_INCREMENT,
+                lockout_type varchar(25) NOT NULL,
+                lockout_start timestamp NOT NULL,
+                lockout_start_gmt timestamp NOT NULL,
+                lockout_expire timestamp NOT NULL,
+                lockout_expire_gmt timestamp NOT NULL,
+                lockout_host varchar(40),
+                lockout_user bigint UNSIGNED,
+                lockout_username varchar(60),
+                lockout_active int(1) NOT NULL DEFAULT 1,
+                lockout_context TEXT,
                 PRIMARY KEY (lockout_id)
             )
         SQL;
 
         $expected = <<<SQL
             CREATE TABLE IF NOT EXISTS wp_itsec_lockouts (
-                lockout_id bigserial, 
-                lockout_type varchar(25) NOT NULL, 
-                lockout_start timestamp NOT NULL, 
-                lockout_start_gmt timestamp NOT NULL, 
-                lockout_expire timestamp NOT NULL, 
-                lockout_expire_gmt timestamp NOT NULL, 
-                lockout_host varchar(40), 
-                lockout_user bigint , 
-                lockout_username varchar(60), 
-                lockout_active int NOT NULL DEFAULT 1, 
-                lockout_context TEXT, 
+                lockout_id bigserial,
+                lockout_type varchar(25) NOT NULL,
+                lockout_start timestamp NOT NULL,
+                lockout_start_gmt timestamp NOT NULL,
+                lockout_expire timestamp NOT NULL,
+                lockout_expire_gmt timestamp NOT NULL,
+                lockout_host varchar(40),
+                lockout_user bigint ,
+                lockout_username varchar(60),
+                lockout_active int NOT NULL DEFAULT 1,
+                lockout_context TEXT,
                 PRIMARY KEY (lockout_id)
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -92,7 +92,7 @@ final class rewriteTest extends TestCase
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -116,7 +116,7 @@ final class rewriteTest extends TestCase
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -144,7 +144,7 @@ final class rewriteTest extends TestCase
         CREATE UNIQUE INDEX IF NOT EXISTS wp_itsec_dashboard_lockouts_ip__time ON wp_itsec_dashboard_lockouts (ip, time);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -186,7 +186,7 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_itsec_vulnerabilities_last_seen ON wp_itsec_vulnerabilities (last_seen);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -214,7 +214,7 @@ final class rewriteTest extends TestCase
         CREATE UNIQUE INDEX IF NOT EXISTS wp_itsec_dashboard_lockouts_ip__time ON wp_itsec_dashboard_lockouts (ip, time);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -259,7 +259,7 @@ final class rewriteTest extends TestCase
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -299,7 +299,7 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_statistics_pages_uri ON wp_statistics_pages (uri,count,id);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -322,7 +322,7 @@ final class rewriteTest extends TestCase
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -353,7 +353,7 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_usermeta_meta_key ON wp_usermeta (meta_key);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -401,7 +401,7 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_blogs_lang_id ON wp_blogs (lang_id);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -409,32 +409,32 @@ final class rewriteTest extends TestCase
     {
         $GLOBALS['pg4wp_numrows_query'] = <<<SQL
             SELECT wp_posts.ID
-            FROM wp_posts 
-            WHERE 1=1 AND 
-            (((wp_posts.post_title LIKE '%Hello%') OR (wp_posts.post_excerpt LIKE '%Hello%') OR (wp_posts.post_content LIKE '%Hello%')) AND 
-            ((wp_posts.post_title LIKE '%world%') OR (wp_posts.post_excerpt LIKE '%world%') OR (wp_posts.post_content LIKE '%world%'))) AND 
-            ((wp_posts.post_type = 'post' AND (wp_posts.post_status = 'publish' OR wp_posts.post_status = 'future' OR wp_posts.post_status = 'draft' OR wp_posts.post_status = 'pending' OR wp_posts.post_status = 'private'))) 
+            FROM wp_posts
+            WHERE 1=1 AND
+            (((wp_posts.post_title LIKE '%Hello%') OR (wp_posts.post_excerpt LIKE '%Hello%') OR (wp_posts.post_content LIKE '%Hello%')) AND
+            ((wp_posts.post_title LIKE '%world%') OR (wp_posts.post_excerpt LIKE '%world%') OR (wp_posts.post_content LIKE '%world%'))) AND
+            ((wp_posts.post_type = 'post' AND (wp_posts.post_status = 'publish' OR wp_posts.post_status = 'future' OR wp_posts.post_status = 'draft' OR wp_posts.post_status = 'pending' OR wp_posts.post_status = 'private')))
             ORDER BY (CASE
-                WHEN wp_posts.post_title LIKE '%Hello world%' THEN 1 
-                WHEN wp_posts.post_title LIKE '%Hello%' AND wp_posts.post_title LIKE '%world%' THEN 2 
-                WHEN wp_posts.post_title LIKE '%Hello%' OR wp_posts.post_title LIKE '%world%' THEN 3 
-                WHEN wp_posts.post_excerpt LIKE '%Hello world%' THEN 4 
-                WHEN wp_posts.post_content LIKE '%Hello world%' THEN 5 ELSE 6 END), wp_posts.post_date 
-                DESC 
+                WHEN wp_posts.post_title LIKE '%Hello world%' THEN 1
+                WHEN wp_posts.post_title LIKE '%Hello%' AND wp_posts.post_title LIKE '%world%' THEN 2
+                WHEN wp_posts.post_title LIKE '%Hello%' OR wp_posts.post_title LIKE '%world%' THEN 3
+                WHEN wp_posts.post_excerpt LIKE '%Hello world%' THEN 4
+                WHEN wp_posts.post_content LIKE '%Hello world%' THEN 5 ELSE 6 END), wp_posts.post_date
+                DESC
             LIMIT 0, 20
         SQL;
 
         $sql = "SELECT FOUND_ROWS()";
 
         $expected = <<<SQL
-            SELECT COUNT(*) FROM wp_posts 
-            WHERE 1=1 AND 
-            (((wp_posts.post_title ILIKE '%Hello%') OR (wp_posts.post_excerpt ILIKE '%Hello%') OR (wp_posts.post_content ILIKE '%Hello%')) AND 
-            ((wp_posts.post_title ILIKE '%world%') OR (wp_posts.post_excerpt ILIKE '%world%') OR (wp_posts.post_content ILIKE '%world%'))) AND 
+            SELECT COUNT(*) FROM wp_posts
+            WHERE 1=1 AND
+            (((wp_posts.post_title ILIKE '%Hello%') OR (wp_posts.post_excerpt ILIKE '%Hello%') OR (wp_posts.post_content ILIKE '%Hello%')) AND
+            ((wp_posts.post_title ILIKE '%world%') OR (wp_posts.post_excerpt ILIKE '%world%') OR (wp_posts.post_content ILIKE '%world%'))) AND
             ((wp_posts.post_type = 'post' AND (wp_posts.post_status = 'publish' OR wp_posts.post_status = 'future' OR wp_posts.post_status = 'draft' OR wp_posts.post_status = 'pending' OR wp_posts.post_status = 'private')))
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -442,25 +442,25 @@ final class rewriteTest extends TestCase
     {
         $sql = <<<SQL
             INSERT INTO wp_translations_term_relations (
-                object_id, 
-                object_lang, 
-                source_id) 
-            VALUES (%d, %s, %d) 
-            ON DUPLICATE KEY 
+                object_id,
+                object_lang,
+                source_id)
+            VALUES (%d, %s, %d)
+            ON DUPLICATE KEY
             UPDATE object_id=VALUES(object_id), object_lang=VALUES(object_lang), source_id=VALUES(source_id);
         SQL;
 
         $expected = <<<SQL
             INSERT INTO wp_translations_term_relations (
-                object_id, 
-                object_lang, 
-                source_id) 
-            VALUES (%d, %s, %d) 
-            ON DUPLICATE KEY 
+                object_id,
+                object_lang,
+                source_id)
+            VALUES (%d, %s, %d)
+            ON DUPLICATE KEY
             UPDATE object_id=VALUES(object_id), object_lang=VALUES(object_lang), source_id=VALUES(source_id) RETURNING *;
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -469,33 +469,33 @@ final class rewriteTest extends TestCase
         $sql = "REPLACE INTO test2 (column1, column2, column3) VALUES (1, 'Old', '2014-08-20 18:47:00')";
         $expected = "INSERT INTO test2 (column1, column2, column3) VALUES (1, 'Old', '2014-08-20 18:47:00') ON CONFLICT (column1) DO UPDATE SET column2 = EXCLUDED.column2, column3 = EXCLUDED.column3 RETURNING *";
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
     public function test_it_doesnt_rewrite_when_it_doesnt_need_to()
     {
         $sql = <<<SQL
-            SELECT p.ID FROM wp_posts p 
-            WHERE post_type='scheduled-action' 
-            AND p.post_status IN ('pending') 
-            AND p.post_modified_gmt <= '2023-11-27 14:23:34' 
+            SELECT p.ID FROM wp_posts p
+            WHERE post_type='scheduled-action'
+            AND p.post_status IN ('pending')
+            AND p.post_modified_gmt <= '2023-11-27 14:23:34'
             AND p.post_password != '' ORDER BY p.post_date_gmt ASC LIMIT 0, 20
         SQL;
 
         $expected = <<<SQL
-            SELECT p."ID" FROM wp_posts p 
-            WHERE post_type='scheduled-action' 
-            AND p.post_status IN ('pending') 
-            AND p.post_modified_gmt <= '2023-11-27 14:23:34' 
+            SELECT p."ID" FROM wp_posts p
+            WHERE post_type='scheduled-action'
+            AND p.post_status IN ('pending')
+            AND p.post_modified_gmt <= '2023-11-27 14:23:34'
             AND p.post_password != '' ORDER BY p.post_date_gmt ASC LIMIT 20 OFFSET 0
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_handles_alter_tables_with_indexes() 
+    public function test_it_handles_alter_tables_with_indexes()
     {
         $sql = <<<SQL
             ALTER TABLE wp_e_events ADD INDEX `created_at_index` (`created_at`)
@@ -505,12 +505,12 @@ final class rewriteTest extends TestCase
             CREATE INDEX IF NOT EXISTS wp_e_events_created_at_index ON wp_e_events (created_at)
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
 
     }
 
-    public function test_it_handles_alter_tables_with_unique_indexes() 
+    public function test_it_handles_alter_tables_with_unique_indexes()
     {
         $sql = <<<SQL
             ALTER TABLE wp_e_events ADD UNIQUE INDEX `created_at_index` (`created_at`)
@@ -520,7 +520,7 @@ final class rewriteTest extends TestCase
             CREATE UNIQUE INDEX IF NOT EXISTS wp_e_events_created_at_index ON wp_e_events (created_at)
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -542,7 +542,7 @@ final class rewriteTest extends TestCase
             );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -582,12 +582,12 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_statistics_pages_uri ON wp_statistics_pages (uri,count,id);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
-    
 
-    public function test_it_doesnt_remove_single_quotes() 
+
+    public function test_it_doesnt_remove_single_quotes()
     {
         $sql = <<<SQL
             SELECT COUNT(*) FROM wp_comments WHERE user_id = 5 AND comment_approved = '1'
@@ -597,7 +597,7 @@ final class rewriteTest extends TestCase
             SELECT COUNT(*) FROM wp_comments WHERE user_id = 5 AND comment_approved = '1'
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
@@ -647,14 +647,14 @@ final class rewriteTest extends TestCase
             <!-- wp:image {"sizeSlug":"large","linkDestination":"none"} -->
             <figure class="wp-block-image size-large"><img src="https://s.w.org/images/core/5.8/nature-above-02.jpg" alt="An aerial view of a field. A road runs through the upper right corner." /></figure>
             <!-- /wp:image --></figure>
-            <!-- /wp:gallery -->";}}', 'no') ON CONFLICT ("option_name") DO UPDATE SET "option_value" = EXCLUDED."option_value", "autoload" = EXCLUDED."autoload" RETURNING * 
+            <!-- /wp:gallery -->";}}', 'no') ON CONFLICT ("option_name") DO UPDATE SET "option_value" = EXCLUDED."option_value", "autoload" = EXCLUDED."autoload" RETURNING *
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_rewrites_mediumints() 
+    public function test_it_rewrites_mediumints()
     {
         $sql = <<<SQL
             CREATE TABLE wp_relevanssi (
@@ -706,18 +706,18 @@ final class rewriteTest extends TestCase
                 );
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_rewrites_0CASTS() 
+    public function test_it_rewrites_0CASTS()
     {
 
         $sql = <<<SQL
             SELECT   wp_posts.* FROM wp_posts  INNER JOIN wp_postmeta ON ( wp_posts.ID = wp_postmeta.post_id )
-            WHERE 1=1  AND ( 
+            WHERE 1=1  AND (
                 wp_posts.post_date > '2024-07-17 23:59:59'
-            ) AND ( 
+            ) AND (
                 wp_postmeta.meta_key = 'make_feature_post'
             ) AND (
                 (wp_posts.post_type = 'announcement' AND (wp_posts.post_status = 'publish' OR wp_posts.post_status = 'acf-disabled' OR wp_posts.post_status = 'private'))
@@ -728,22 +728,23 @@ final class rewriteTest extends TestCase
 
         $expected = <<<SQL
             SELECT   wp_posts.* FROM wp_posts  INNER JOIN wp_postmeta ON ( wp_posts."ID" = wp_postmeta.post_id )
-            WHERE 1=1  AND ( 
+            WHERE 1=1  AND (
                 wp_posts.post_date > '2024-07-17 23:59:59'
-            ) AND ( 
+            ) AND (
                 wp_postmeta.meta_key = 'make_feature_post'
             ) AND (
                 (wp_posts.post_type = 'announcement' AND (wp_posts.post_status = 'publish' OR wp_posts.post_status = 'acf-disabled' OR wp_posts.post_status = 'private'))
             )
-            
+            __GROUP_BY_GAP__
             ORDER BY CAST(wp_postmeta.meta_value AS INTEGER) DESC, wp_posts.post_date DESC
         SQL;
+        $expected = str_replace('__GROUP_BY_GAP__', '', $expected);
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_rewrites_regexp() 
+    public function test_it_rewrites_regexp()
     {
         $sql = <<<SQL
             SELECT DISTINCT meta_key FROM wp_gf_entry_meta WHERE form_id=2 AND meta_key REGEXP '^[0-9]+(\.[0-9]+)?$'
@@ -753,11 +754,11 @@ final class rewriteTest extends TestCase
             SELECT DISTINCT meta_key FROM wp_gf_entry_meta WHERE form_id=2 AND meta_key ~* '^[0-9]+(\.[0-9]+)?$'
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_rewrites_utc_timestamp_inserts() 
+    public function test_it_rewrites_utc_timestamp_inserts()
     {
         $sql = <<<SQL
             INSERT INTO wp_gf_form(title, date_created) VALUES('Test', utc_timestamp())
@@ -767,11 +768,11 @@ final class rewriteTest extends TestCase
             INSERT INTO wp_gf_form(title, date_created) VALUES('Test', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') RETURNING *
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_rewrites_utc_timestamp_selects() 
+    public function test_it_rewrites_utc_timestamp_selects()
     {
         $sql = <<<SQL
             SELECT utc_timestamp()
@@ -781,11 +782,11 @@ final class rewriteTest extends TestCase
             SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
 
-    public function test_it_quotes_reserved_columns() 
+    public function test_it_quotes_reserved_columns()
     {
         $sql = <<<SQL
             CREATE TABLE wp_aioseo_notifications (
@@ -841,10 +842,10 @@ final class rewriteTest extends TestCase
         CREATE INDEX IF NOT EXISTS wp_aioseo_notifications_ndx_aioseo_notifications_dismissed ON wp_aioseo_notifications (dismissed);
         SQL;
 
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertSame(trim($expected), trim($postgresql));
     }
-   
+
 
     protected function setUp(): void
     {
@@ -857,42 +858,42 @@ final class rewriteTest extends TestCase
             public $sitemeta = "wp_sitemeta";
         };
     }
-    
+
     public function test_it_properly_uses_dynamic_table_prefix_for_delete_queries()
     {
         global $wpdb;
-        
+
         // Change the prefix to a custom one
         $wpdb->prefix = "custom_";
         $wpdb->options = "custom_options";
         $wpdb->sitemeta = "custom_sitemeta";
         $wpdb->posts = "custom_posts";
         $wpdb->postmeta = "custom_postmeta";
-        
+
         // Test DELETE with options table
         $sql = "DELETE a, b FROM custom_options a, custom_options b WHERE a.option_name = '_transient_timeout_something' AND b.option_name = '_transient_something' AND b.option_value < 12345678";
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertStringContainsString("DELETE FROM custom_options a USING custom_options b", $postgresql);
         $this->assertStringNotContainsString("wp_options", $postgresql);
-        
+
         // Test DELETE with sitemeta table
         $sql = "DELETE a, b FROM custom_sitemeta a, custom_sitemeta b WHERE a.meta_key = '_site_transient_timeout_something' AND b.meta_key = '_site_transient_something' AND b.meta_value < 12345678";
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertStringContainsString("DELETE FROM custom_sitemeta a USING custom_sitemeta b", $postgresql);
         $this->assertStringNotContainsString("wp_sitemeta", $postgresql);
-        
+
         // Test general pattern DELETE with any tables
         $sql = "DELETE p, pm FROM custom_posts p, custom_postmeta pm WHERE p.ID = pm.post_id AND p.post_type = 'revision'";
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertStringContainsString("DELETE FROM custom_posts p USING custom_postmeta pm", $postgresql);
         $this->assertStringNotContainsString("wp_posts", $postgresql);
         $this->assertStringNotContainsString("wp_postmeta", $postgresql);
-        
+
         // Test with tables that don't exist as $wpdb properties
         $sql = "DELETE a, b FROM custom_mytable a, custom_anothertable b WHERE a.id = b.ref_id";
-        $postgresql = pg4wp_rewrite($sql);
+        $postgresql = pg4wpRewrite($sql);
         $this->assertStringContainsString("DELETE FROM custom_mytable a USING custom_anothertable b", $postgresql);
-        
+
         // Restore the original prefix for other tests
         $wpdb->prefix = "wp_";
         $wpdb->options = "wp_options";

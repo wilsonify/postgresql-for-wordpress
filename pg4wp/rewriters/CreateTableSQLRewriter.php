@@ -3,14 +3,15 @@
 class CreateTableSQLRewriter extends AbstractSQLRewriter
 {
     private const TEXT = ' text';
+    private const BYTEA = ' bytea';
     private $stringReplacements = [
         ' tinytext'        => self::TEXT,
         ' mediumtext'    => self::TEXT,
         ' longtext'        => self::TEXT,
-        ' blob'            => ' bytea',
-        ' tinyblob'        => ' bytea',
-        ' mediumblob'    => ' bytea',
-        ' longblob'        => ' bytea',
+        ' blob'            => self::BYTEA,
+        ' tinyblob'        => self::BYTEA,
+        ' mediumblob'    => self::BYTEA,
+        ' longblob'        => self::BYTEA,
         ' unsigned'        => ' ',
         ' zerofill'        => ' ',
         'gmt datetime NOT NULL default \'0000-00-00 00:00:00\''    => 'gmt timestamp NOT NULL DEFAULT timezone(\'gmt\'::text, now())',
@@ -34,7 +35,7 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = trim($this->original());
 
         // Normalize CREATE TABLE name and make all creates idempotent.
-        $pattern = '/CREATE TABLE\s+(IF NOT EXISTS\s+)?([`"\']?[a-zA-Z0-9_.]+[`"\']?)\s*\(/i';
+        $pattern = '/CREATE TABLE\s+(IF NOT EXISTS\s+)?([`"\']?[\w.]+[`"\']?)\s*\(/i';
         if (!preg_match($pattern, $sql, $tableMatches)) {
             return $sql;
         }
@@ -51,10 +52,10 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         // Remove MySQL table options after the closing parenthesis.
         $sql = preg_replace('/\)\s*(?:ENGINE|TYPE)\s*=\s*[^\s;]+/i', ')', $sql);
         $sql = preg_replace('/\s+AUTO_INCREMENT\s*=\s*\d+/i', '', $sql);
-        $sql = preg_replace('/\s+DEFAULT\s+CHARSET\s*=\s*[a-zA-Z0-9_]+/i', '', $sql);
-        $sql = preg_replace('/\s+CHARSET\s*=\s*[a-zA-Z0-9_]+/i', '', $sql);
-        $sql = preg_replace('/\s+COLLATE\s*=\s*[a-zA-Z0-9_]+/i', '', $sql);
-        $sql = preg_replace('/\s+ROW_FORMAT\s*=\s*[a-zA-Z0-9_]+/i', '', $sql);
+        $sql = preg_replace('/\s+DEFAULT\s+CHARSET\s*=\s*\w+/i', '', $sql);
+        $sql = preg_replace('/\s+CHARSET\s*=\s*\w+/i', '', $sql);
+        $sql = preg_replace('/\s+COLLATE\s*=\s*\w+/i', '', $sql);
+        $sql = preg_replace('/\s+ROW_FORMAT\s*=\s*\w+/i', '', $sql);
         $sql = preg_replace('/\s+COMMENT\s*=\s*(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")/i', '', $sql);
 
         // Translate types and some other replacements
@@ -65,8 +66,8 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         );
 
         $sql = preg_replace('/\bdouble\b(?!\s+precision)/i', 'double precision', $sql);
-        $sql = preg_replace('/\s+CHARACTER SET\s+[a-zA-Z0-9_]+/i', '', $sql);
-        $sql = preg_replace('/\s+COLLATE\s+[a-zA-Z0-9_]+/i', '', $sql);
+        $sql = preg_replace('/\s+CHARACTER SET\s+\w+/i', '', $sql);
+        $sql = preg_replace('/\s+COLLATE\s+\w+/i', '', $sql);
         $sql = preg_replace('/\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\s*\(\s*\d*\s*\))?/i', '', $sql);
         $sql = preg_replace('/\s+USING\s+(?:BTREE|HASH)/i', '', $sql);
         $sql = preg_replace('/\s+COMMENT\s+(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")/i', '', $sql);
@@ -80,7 +81,7 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = $this->rewriteColumnsWithProtectedNames($sql);
 
         // Support inline KEY / INDEX / UNIQUE KEY entries.
-        $pattern = '/,\s*(UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?(?:KEY|INDEX)\s+(`[^`]+`|"[^"]+"|[a-zA-Z0-9_]+)\s*\(((?:[^()]|\([^)]*\))*)\)/i';
+        $pattern = '/,\s*(UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?(?:KEY|INDEX)\s+(`[^`]+`|"[^"]+"|\w+)\s*\(((?:[^()]|\([^)]*\))*)\)/i';
         if (preg_match_all($pattern, $sql, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $match) {
                 $unique = strtoupper(trim($match[1])) === 'UNIQUE' ? 'UNIQUE ' : '';
@@ -94,10 +95,10 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = preg_replace($pattern, '', $sql);
 
         // Inline UNIQUE constraints that did not use the KEY word.
-        $sql = preg_replace('/PRIMARY KEY\s+[a-zA-Z0-9_]+\s*\((.*?)\)/i', 'PRIMARY KEY ($1)', $sql);
+        $sql = preg_replace('/PRIMARY KEY\s+\w+\s*\((.*?)\)/i', 'PRIMARY KEY ($1)', $sql);
 
         // Remove constraint names that PostgreSQL does not need.
-        $sql = preg_replace('/\bCONSTRAINT\s+`?[a-zA-Z0-9_]+`?\s+(PRIMARY KEY|UNIQUE)\b/i', '$1', $sql);
+        $sql = preg_replace('/\bCONSTRAINT\s+`?\w+`?\s+(PRIMARY KEY|UNIQUE)\b/i', '$1', $sql);
 
         return $sql;
     }

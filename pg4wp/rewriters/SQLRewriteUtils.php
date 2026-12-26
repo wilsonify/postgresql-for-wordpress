@@ -10,6 +10,10 @@
  */
 class SQLRewriteUtils
 {
+    private const WORD_CHAR_PATTERN = '/\w/';
+    private const WHITESPACE_PATTERN = '/\s+/';
+    private const QUOTE_CHARS = ["'", '"', '`'];
+
     /**
      * Split a SQL fragment on a delimiter that is outside quotes and parentheses.
      *
@@ -19,31 +23,17 @@ class SQLRewriteUtils
     {
         $parts = [];
         $buffer = '';
-        $quote = null;
         $depth = 0;
         $len = strlen($sql);
+        $i = 0;
 
-        for ($i = 0; $i < $len; $i++) {
+        while ($i < $len) {
             $char = $sql[$i];
 
-            if ($quote !== null) {
-                $buffer .= $char;
-                if ($char === $quote) {
-                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                        $buffer .= $sql[++$i];
-                        continue;
-                    }
-                    if ($i > 0 && $sql[$i - 1] === '\\') {
-                        continue;
-                    }
-                    $quote = null;
-                }
-                continue;
-            }
-
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $quote = $char;
-                $buffer .= $char;
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $end = self::findQuoteEnd($sql, $i);
+                $buffer .= substr($sql, $i, $end - $i);
+                $i = $end;
                 continue;
             }
 
@@ -56,10 +46,10 @@ class SQLRewriteUtils
             if ($char === $delimiter && $depth === 0) {
                 $parts[] = $buffer;
                 $buffer = '';
-                continue;
+            } else {
+                $buffer .= $char;
             }
-
-            $buffer .= $char;
+            $i++;
         }
 
         $parts[] = $buffer;
@@ -68,96 +58,23 @@ class SQLRewriteUtils
     }
 
     /**
-     * Split on a keyword (for example " AS ") outside quotes and parentheses.
-     *
-     * @return string[]
+     * Find a keyword outside quotes and parentheses.
      */
     public static function findTopLevelKeywordPosition(string $sql, string $keyword, int $offset = 0): ?int
     {
         $rawKeyword = trim($keyword);
         $needle = strtoupper($rawKeyword);
         $needleLen = strlen($needle);
-        $isWord = (bool) preg_match('/^[A-Za-z0-9_]+$/', $rawKeyword);
-        $quote = null;
+        $isWord = (bool) preg_match('/^\w+$/', $rawKeyword);
         $depth = 0;
         $len = strlen($sql);
+        $i = $offset;
 
-        for ($i = $offset; $i < $len; $i++) {
+        while ($i < $len) {
             $char = $sql[$i];
 
-            if ($quote !== null) {
-                if ($char === $quote) {
-                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    if ($i > 0 && $sql[$i - 1] === '\\') {
-                        continue;
-                    }
-                    $quote = null;
-                }
-                continue;
-            }
-
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $quote = $char;
-                continue;
-            }
-
-            if ($char === '(') {
-                $depth++;
-                continue;
-            }
-            if ($char === ')') {
-                $depth--;
-                continue;
-            }
-
-            if ($depth === 0 && strtoupper(substr($sql, $i, $needleLen)) === $needle) {
-                $before = $i > 0 ? $sql[$i - 1] : ' ';
-                $after = $i + $needleLen < $len ? $sql[$i + $needleLen] : ' ';
-                if (!$isWord || (!preg_match('/[A-Za-z0-9_]/', $before) && !preg_match('/[A-Za-z0-9_]/', $after))) {
-                    return $i;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    public static function splitTopLevelKeyword(string $sql, string $keyword): array
-    {
-        $parts = [];
-        $buffer = '';
-        $quote = null;
-        $depth = 0;
-        $len = strlen($sql);
-        $rawKeyword = trim($keyword);
-        $needle = strtoupper($rawKeyword);
-        $needleLen = strlen($needle);
-        $isWord = (bool) preg_match('/^[A-Za-z0-9_]+$/', $rawKeyword);
-
-        for ($i = 0; $i < $len; $i++) {
-            $char = $sql[$i];
-
-            if ($quote !== null) {
-                $buffer .= $char;
-                if ($char === $quote) {
-                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                        $buffer .= $sql[++$i];
-                        continue;
-                    }
-                    if ($i > 0 && $sql[$i - 1] === '\\') {
-                        continue;
-                    }
-                    $quote = null;
-                }
-                continue;
-            }
-
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $quote = $char;
-                $buffer .= $char;
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $i = self::findQuoteEnd($sql, $i);
                 continue;
             }
 
@@ -165,21 +82,55 @@ class SQLRewriteUtils
                 $depth++;
             } elseif ($char === ')') {
                 $depth--;
+            } elseif ($depth === 0 && self::matchesKeywordAt($sql, $i, $needle, $needleLen, $isWord)) {
+                return $i;
+            }
+            $i++;
+        }
+
+        return null;
+    }
+
+    /**
+     * Split on a keyword (for example " AS ") outside quotes and parentheses.
+     *
+     * @return string[]
+     */
+    public static function splitTopLevelKeyword(string $sql, string $keyword): array
+    {
+        $parts = [];
+        $buffer = '';
+        $depth = 0;
+        $len = strlen($sql);
+        $rawKeyword = trim($keyword);
+        $needle = strtoupper($rawKeyword);
+        $needleLen = strlen($needle);
+        $isWord = (bool) preg_match('/^\w+$/', $rawKeyword);
+        $i = 0;
+
+        while ($i < $len) {
+            $char = $sql[$i];
+
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $end = self::findQuoteEnd($sql, $i);
+                $buffer .= substr($sql, $i, $end - $i);
+                $i = $end;
+                continue;
             }
 
-            if ($depth === 0 && strtoupper(substr($sql, $i, $needleLen)) === $needle) {
-                $before = $i > 0 ? $sql[$i - 1] : ' ';
-                $after = $i + $needleLen < $len ? $sql[$i + $needleLen] : ' ';
-                $boundsOk = !$isWord || (!preg_match('/[A-Za-z0-9_]/', $before) && !preg_match('/[A-Za-z0-9_]/', $after));
-                if ($boundsOk) {
-                    $parts[] = rtrim($buffer);
-                    $buffer = '';
-                    $i += $needleLen - 1;
-                    continue;
-                }
+            if ($char === '(') {
+                $depth++;
+            } elseif ($char === ')') {
+                $depth--;
+            } elseif ($depth === 0 && self::matchesKeywordAt($sql, $i, $needle, $needleLen, $isWord)) {
+                $parts[] = rtrim($buffer);
+                $buffer = '';
+                $i += $needleLen;
+                continue;
             }
 
             $buffer .= $char;
+            $i++;
         }
 
         $parts[] = ltrim($buffer);
@@ -191,92 +142,43 @@ class SQLRewriteUtils
      * Rewrite calls to one function name with balanced argument parsing.
      *
      * The callback receives the raw argument list string and the top-level
+     * arguments. A callback can declare only the argument it needs: one string
+     * parameter receives the raw text, one array parameter receives the parsed
      * arguments. It returns the replacement text, or null to keep the call.
      */
     public static function rewriteFunctionCalls(string $sql, string $functionName, callable $callback): string
     {
         $out = '';
         $len = strlen($sql);
-        $quote = null;
+        $upperName = strtoupper($functionName);
         $nameLen = strlen($functionName);
+        $invoker = self::callbackInvoker($callback);
+        $i = 0;
 
-        for ($i = 0; $i < $len; $i++) {
+        while ($i < $len) {
             $char = $sql[$i];
 
-            if ($quote !== null) {
-                $out .= $char;
-                if ($char === $quote) {
-                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                        $out .= $sql[++$i];
-                        continue;
-                    }
-                    if ($i > 0 && $sql[$i - 1] === '\\') {
-                        continue;
-                    }
-                    $quote = null;
-                }
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $end = self::findQuoteEnd($sql, $i);
+                $out .= substr($sql, $i, $end - $i);
+                $i = $end;
                 continue;
             }
 
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $quote = $char;
-                $out .= $char;
-                continue;
-            }
-
-            $isBoundary = $i === 0 || !preg_match('/[A-Za-z0-9_]/', $sql[$i - 1]);
-            if ($isBoundary && strtoupper(substr($sql, $i, $nameLen)) === strtoupper($functionName)) {
-                $after = $i + $nameLen;
-                $space = $after;
-                while ($space < $len && ctype_space($sql[$space])) {
-                    $space++;
-                }
-                if ($space < $len && $sql[$space] === '(' && ($after >= $len || !preg_match('/[A-Za-z0-9_]/', $sql[$after]))) {
-                    $depth = 0;
-                    $argQuote = null;
-                    $close = null;
-                    for ($j = $space; $j < $len; $j++) {
-                        $c = $sql[$j];
-                        if ($argQuote !== null) {
-                            if ($c === $argQuote) {
-                                if ($argQuote === "'" && $j + 1 < $len && $sql[$j + 1] === "'") {
-                                    $j++;
-                                    continue;
-                                }
-                                if ($j > 0 && $sql[$j - 1] === '\\') {
-                                    continue;
-                                }
-                                $argQuote = null;
-                            }
-                            continue;
-                        }
-                        if ($c === "'" || $c === '"' || $c === '`') {
-                            $argQuote = $c;
-                        } elseif ($c === '(') {
-                            $depth++;
-                        } elseif ($c === ')') {
-                            $depth--;
-                            if ($depth === 0) {
-                                $close = $j;
-                                break;
-                            }
-                        }
-                    }
-
-                    if ($close !== null) {
-                        $rawArgs = substr($sql, $space + 1, $close - $space - 1);
-                        $args = self::splitTopLevel($rawArgs);
-                        $replacement = $callback($rawArgs, $args);
-                        if ($replacement !== null) {
-                            $out .= $replacement;
-                            $i = $close;
-                            continue;
-                        }
-                    }
+            $call = self::matchFunctionCallAt($sql, $i, $upperName, $nameLen);
+            if ($call !== null) {
+                $rawArgs = substr($sql, $call[0] + 1, $call[1] - $call[0] - 1);
+                $args = self::splitTopLevel($rawArgs);
+                $replacement = $invoker($rawArgs, $args);
+                if ($replacement !== null) {
+                    $out .= $replacement;
+                    $i = $call[1] + 1;
+                    continue;
                 }
             }
 
             $out .= $char;
+            $i++;
         }
 
         return $out;
@@ -287,7 +189,7 @@ class SQLRewriteUtils
      */
     public static function rewriteCastTypes(string $sql): string
     {
-        $sql = self::rewriteFunctionCalls($sql, 'CAST', function (string $raw, array $args) {
+        $sql = self::rewriteFunctionCalls($sql, 'CAST', static function (string $raw): ?string {
             $parts = self::splitTopLevelKeyword($raw, 'AS');
             if (count($parts) !== 2) {
                 return null;
@@ -296,7 +198,7 @@ class SQLRewriteUtils
             return 'CAST(' . trim($parts[0]) . ' AS ' . $type . ')';
         });
 
-        $sql = self::rewriteFunctionCalls($sql, 'CONVERT', function (string $raw, array $args) {
+        return self::rewriteFunctionCalls($sql, 'CONVERT', static function (string $raw, array $args): ?string {
             if (preg_match('/\s+USING\s+/i', $raw)) {
                 $expr = preg_split('/\s+USING\s+/i', $raw, 2)[0];
                 return '(' . trim($expr) . ')';
@@ -307,19 +209,16 @@ class SQLRewriteUtils
             $type = self::normalizeCastType(trim($args[1]));
             return 'CAST(' . trim($args[0]) . ' AS ' . $type . ')';
         });
-
-        return $sql;
     }
 
     public static function normalizeCastType(string $type): string
     {
-        $clean = strtoupper(trim(preg_replace('/\s+/', ' ', $type)));
+        $clean = strtoupper(trim(preg_replace(self::WHITESPACE_PATTERN, ' ', $type)));
         $clean = preg_replace('/\s*\(.*\)$/', '', $clean);
 
         return match ($clean) {
-            'CHAR', 'SIGNED', 'UNSIGNED' => $clean === 'CHAR' ? 'TEXT' : 'BIGINT',
-            'SIGNED INTEGER' => 'BIGINT',
-            'UNSIGNED INTEGER' => 'BIGINT',
+            'CHAR' => 'TEXT',
+            'SIGNED', 'UNSIGNED', 'SIGNED INTEGER', 'UNSIGNED INTEGER' => 'BIGINT',
             'BINARY', 'VARBINARY' => 'TEXT',
             'DECIMAL' => 'NUMERIC',
             'DATETIME' => 'TIMESTAMP',
@@ -328,39 +227,20 @@ class SQLRewriteUtils
     }
 
     /**
-     * Rewrite a MySQL format string to a PostgreSQL to_char() format.
+     * Find the first top-level keyword position from a list.
+     *
+     * @param string[] $keywords
      */
-    public static function mysqlDateFormatToPostgres(string $format): string
+    public static function firstTopLevelKeywordPosition(string $sql, array $keywords, int $offset = 0): ?int
     {
-        $map = [
-            '%Y' => 'YYYY',
-            '%y' => 'YY',
-            '%m' => 'MM',
-            '%c' => 'FMMM',
-            '%d' => 'DD',
-            '%e' => 'FMDD',
-            '%H' => 'HH24',
-            '%k' => 'FMHH24',
-            '%h' => 'HH12',
-            '%I' => 'HH12',
-            '%i' => 'MI',
-            '%s' => 'SS',
-            '%S' => 'SS',
-            '%f' => 'US',
-            '%p' => 'AM',
-            '%W' => 'FMDay',
-            '%a' => 'Dy',
-            '%M' => 'FMMonth',
-            '%b' => 'Mon',
-            '%T' => 'HH24:MI:SS',
-            '%r' => 'HH12:MI:SS AM',
-        ];
-
-        $format = strtr($format, $map);
-        // Remaining MySQL %x specifiers have no direct PostgreSQL equivalent.
-        $format = preg_replace('/%[a-zA-Z]/', '', $format);
-
-        return $format;
+        $first = null;
+        foreach ($keywords as $keyword) {
+            $position = self::findTopLevelKeywordPosition($sql, $keyword, $offset);
+            if ($position !== null && ($first === null || $position < $first)) {
+                $first = $position;
+            }
+        }
+        return $first;
     }
 
     /**
@@ -368,97 +248,182 @@ class SQLRewriteUtils
      */
     public static function extractTopLevelClause(string $sql, string $clause, array $stopWords): ?string
     {
-        $upper = strtoupper($sql);
-        $needle = strtoupper($clause);
-        $len = strlen($sql);
-        $quote = null;
-        $depth = 0;
+        $pos = self::findTopLevelKeywordPosition($sql, $clause, 0);
+        if ($pos === null) {
+            return null;
+        }
 
-        for ($i = 0; $i < $len; $i++) {
-            $char = $sql[$i];
-            if ($quote !== null) {
-                if ($char === $quote) {
-                    if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    if ($i > 0 && $sql[$i - 1] === '\\') {
-                        continue;
-                    }
-                    $quote = null;
-                }
+        $start = $pos + strlen(trim($clause));
+        $end = strlen($sql);
+        foreach ($stopWords as $stopWord) {
+            $stopPos = self::findTopLevelKeywordPosition($sql, $stopWord, $start);
+            if ($stopPos !== null && $stopPos < $end) {
+                $end = $stopPos;
+            }
+        }
+
+        return trim(substr($sql, $start, $end - $start));
+    }
+
+    /**
+     * WordPress wp_posts and wp_users use an uppercase ID column. WooCommerce
+     * reports sometimes reference it as posts.id / users.id in lowercase,
+     * which MySQL resolves case-insensitively but PostgreSQL folds to id.
+     */
+    public static function quoteCoreTableIdColumns(string $sql): string
+    {
+        global $wpdb;
+        $postsTable = (isset($wpdb) && is_object($wpdb) && !empty($wpdb->posts)) ? $wpdb->posts : ($wpdb->prefix ?? 'wp_') . 'posts';
+        $usersTable = (isset($wpdb) && is_object($wpdb) && !empty($wpdb->users)) ? $wpdb->users : ($wpdb->prefix ?? 'wp_') . 'users';
+        $keywords = ['ON', 'WHERE', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'CROSS', 'SET', 'GROUP', 'ORDER', 'LIMIT', 'USING'];
+
+        foreach ([$postsTable, $usersTable] as $table) {
+            $pattern = '/(?:FROM|JOIN)\s+`?' . preg_quote($table, '/') . '`?(?:\s+(?:AS\s+)?`?(\w+)`?)?/i';
+            if (!preg_match_all($pattern, $sql, $matches)) {
                 continue;
             }
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $quote = $char;
+            $aliases = [];
+            foreach ($matches[1] as $alias) {
+                if ($alias === '' || in_array(strtoupper($alias), $keywords, true)) {
+                    $alias = $table;
+                }
+                $aliases[$alias] = true;
+            }
+            foreach (array_keys($aliases) as $alias) {
+                $sql = preg_replace('/\b' . preg_quote($alias, '/') . '\.id\b/i', $alias . '."ID"', $sql);
+            }
+        }
+
+        return $sql;
+    }
+
+    /**
+     * Translate MySQL integer booleans (WHERE 0, AND 0, ...) into PostgreSQL literals.
+     */
+    public static function rewriteIntegerBooleans(string $sql): string
+    {
+        $afterWhere = '(?:\s*$|\s+(GROUP|HAVING|ORDER|LIMIT|PROCEDURE|INTO|FOR|LOCK))';
+        $sql = preg_replace('/(WHERE\s+)0(\s+AND|\s+OR|' . $afterWhere . ')/i', '$1false$2', $sql);
+
+        return preg_replace('/(AND\s+|OR\s+)0(' . $afterWhere . ')/i', '$1false$2', $sql);
+    }
+
+    /**
+     * Convert MySQL LIMIT offset, count to PostgreSQL LIMIT count OFFSET offset.
+     */
+    public static function convertLimitSyntax(string $sql): string
+    {
+        return preg_replace_callback('/\bLIMIT\s+(\d+)\s*,\s*(\d+)/i', static function (array $matches): string {
+            return 'LIMIT ' . $matches[2] . ' OFFSET ' . $matches[1];
+        }, $sql);
+    }
+
+    private static function findQuoteEnd(string $sql, int $start): int
+    {
+        $quote = $sql[$start];
+        $len = strlen($sql);
+        $i = $start + 1;
+
+        while ($i < $len) {
+            if ($sql[$i] === '\\') {
+                $i += 2;
+                continue;
+            }
+            if ($sql[$i] === $quote) {
+                if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                    $i += 2;
+                    continue;
+                }
+                return $i + 1;
+            }
+            $i++;
+        }
+
+        return $len;
+    }
+
+    private static function matchesKeywordAt(string $sql, int $pos, string $needle, int $needleLen, bool $isWord): bool
+    {
+        if (substr_compare($sql, $needle, $pos, $needleLen, true) !== 0) {
+            return false;
+        }
+        if (!$isWord) {
+            return true;
+        }
+
+        $before = $pos > 0 ? $sql[$pos - 1] : '';
+        $afterPos = $pos + $needleLen;
+        $after = $afterPos < strlen($sql) ? $sql[$afterPos] : '';
+
+        return ($before === '' || !preg_match(self::WORD_CHAR_PATTERN, $before))
+            && ($after === '' || !preg_match(self::WORD_CHAR_PATTERN, $after));
+    }
+
+    /**
+     * @return array{0:int,1:int}|null Opening and closing parenthesis positions.
+     */
+    private static function matchFunctionCallAt(string $sql, int $pos, string $upperName, int $nameLen): ?array
+    {
+        if (!self::matchesKeywordAt($sql, $pos, $upperName, $nameLen, true)) {
+            return null;
+        }
+        $len = strlen($sql);
+        $space = $pos + $nameLen;
+        while ($space < $len && ctype_space($sql[$space])) {
+            $space++;
+        }
+        if ($space >= $len || $sql[$space] !== '(') {
+            return null;
+        }
+        $close = self::findMatchingParenPosition($sql, $space);
+        return $close === null ? null : [$space, $close];
+    }
+
+    /**
+     * Find the closing parenthesis that matches an opening parenthesis.
+     */
+    public static function findMatchingParenPosition(string $sql, int $open): ?int
+    {
+        $depth = 0;
+        $len = strlen($sql);
+        $i = $open;
+        while ($i < $len) {
+            $char = $sql[$i];
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $i = self::findQuoteEnd($sql, $i);
                 continue;
             }
             if ($char === '(') {
                 $depth++;
-                continue;
+            } elseif ($char === ')' && --$depth === 0) {
+                return $i;
             }
-            if ($char === ')') {
-                $depth--;
-                continue;
-            }
-            if ($depth !== 0) {
-                continue;
-            }
-
-            if (substr($upper, $i, strlen($needle)) === $needle) {
-                $before = $i > 0 ? $sql[$i - 1] : ' ';
-                $after = $i + strlen($needle) < $len ? $sql[$i + strlen($needle)] : ' ';
-                if (!preg_match('/[A-Za-z0-9_]/', $before) && !preg_match('/[A-Za-z0-9_]/', $after)) {
-                    $start = $i + strlen($needle);
-                    $end = $len;
-                    $innerQuote = null;
-                    $innerDepth = 0;
-                    for ($j = $start; $j < $len; $j++) {
-                        $c = $sql[$j];
-                        if ($innerQuote !== null) {
-                            if ($c === $innerQuote) {
-                                if ($innerQuote === "'" && $j + 1 < $len && $sql[$j + 1] === "'") {
-                                    $j++;
-                                    continue;
-                                }
-                                if ($j > 0 && $sql[$j - 1] === '\\') {
-                                    continue;
-                                }
-                                $innerQuote = null;
-                            }
-                            continue;
-                        }
-                        if ($c === "'" || $c === '"' || $c === '`') {
-                            $innerQuote = $c;
-                            continue;
-                        }
-                        if ($c === '(') {
-                            $innerDepth++;
-                            continue;
-                        }
-                        if ($c === ')') {
-                            $innerDepth--;
-                            continue;
-                        }
-                        if ($innerDepth === 0) {
-                            foreach ($stopWords as $stop) {
-                                $stopUpper = strtoupper($stop);
-                                if (substr(strtoupper($sql), $j, strlen($stopUpper)) === $stopUpper) {
-                                    $beforeStop = $j > 0 ? $sql[$j - 1] : ' ';
-                                    $afterStop = $j + strlen($stopUpper) < $len ? $sql[$j + strlen($stopUpper)] : ' ';
-                                    if (!preg_match('/[A-Za-z0-9_]/', $beforeStop) && !preg_match('/[A-Za-z0-9_]/', $afterStop)) {
-                                        $end = $j;
-                                        break 2;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return trim(substr($sql, $start, $end - $start));
-                }
-            }
+            $i++;
         }
-
         return null;
+    }
+
+    private static function callbackInvoker(callable $callback): Closure
+    {
+        $reflection = new ReflectionFunction(Closure::fromCallable($callback));
+        $params = $reflection->getParameters();
+        $paramCount = count($params);
+        $type = $paramCount > 0 ? $params[0]->getType() : null;
+        $firstIsArray = $type instanceof ReflectionNamedType && $type->getName() === 'array';
+
+        return match (true) {
+            $paramCount === 0 => static function () use ($callback) {
+                return $callback();
+            },
+            $paramCount === 1 && $firstIsArray => static function (...$params) use ($callback) {
+                return $callback($params[1]);
+            },
+            $paramCount === 1 => static function (...$params) use ($callback) {
+                return $callback($params[0]);
+            },
+            default => static function (...$params) use ($callback) {
+                return $callback($params[0], $params[1]);
+            },
+        };
     }
 }

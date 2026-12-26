@@ -1,6 +1,14 @@
 <?php
 
 /**
+ * MySQL driver for WordPress's patched wpdb.
+ *
+ * The wpsqli_* names and mysqli-compatible signatures are the external API
+ * called by wp-includes/class-wpdb.php. sonar-project.properties excludes only
+ * the naming and parameter-count rules that conflict with that contract.
+ */
+
+/**
 * This file implements a mysql reference driver
 * This driver should do nothing different vs a standard install
 * This file remaps all wpsqli_* calls to mysqli_* original name

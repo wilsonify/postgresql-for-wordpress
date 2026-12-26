@@ -16,7 +16,8 @@ if (!defined('PG4WP_LOG')) {
 
 require_once PG4WP_ROOT . '/driver_pgsql_rewrite.php';
 
-// Lightweight wpdb shape used by the rewriters.
+// Lightweight wpdb shape used by the rewriters. The snake_case properties are
+// the public WordPress wpdb API names (for example $wpdb->term_taxonomy).
 $GLOBALS['wpdb'] = new class () {
     public $prefix = 'wp_';
     public $options = 'wp_options';

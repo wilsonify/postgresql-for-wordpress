@@ -1,5 +1,12 @@
 <?php
 
+const WP_TEST_COLS_DROP = 'DROP TABLE IF EXISTS wp_test_cols';
+const WP_TEST_STR_DROP = 'DROP TABLE IF EXISTS wp_test_str';
+const WP_TEST_STR_CREATE = 'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)';
+const WP_TEST_STR_INSERT = "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')";
+const WP_TEST_DATES_DROP = 'DROP TABLE IF EXISTS wp_test_dates';
+const WP_TEST_DATES_CREATE = 'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)';
+
 $itemsSetup = [
     "DROP TABLE IF EXISTS wp_test_items",
     "CREATE TABLE wp_test_items (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, sku varchar(32) NOT NULL, price decimal(10,2) NOT NULL DEFAULT 0.00, active tinyint(1) NOT NULL DEFAULT 1, notes longtext, created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id), UNIQUE KEY sku_unique (sku), KEY active_idx (active)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci",
@@ -18,7 +25,7 @@ return [
     [
         'name' => 'show_columns_fields',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_cols',
+            WP_TEST_COLS_DROP,
             'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id), UNIQUE KEY name_key (name))',
         ],
         'sql' => 'SHOW COLUMNS FROM wp_test_cols',
@@ -28,7 +35,7 @@ return [
     [
         'name' => 'show_full_columns_metadata',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_cols',
+            WP_TEST_COLS_DROP,
             'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
         ],
         'sql' => 'SHOW FULL COLUMNS FROM wp_test_cols',
@@ -38,7 +45,7 @@ return [
     [
         'name' => 'describe_table',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_cols',
+            WP_TEST_COLS_DROP,
             'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
         ],
         'sql' => 'DESCRIBE wp_test_cols',
@@ -48,7 +55,7 @@ return [
     [
         'name' => 'show_index',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_cols',
+            WP_TEST_COLS_DROP,
             'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, PRIMARY KEY (id), UNIQUE KEY name_key (name))',
         ],
         'sql' => "SHOW INDEX FROM wp_test_cols WHERE Key_name = 'PRIMARY'",
@@ -228,9 +235,9 @@ return [
     [
         'name' => 'select_like_case_insensitive',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_str',
-            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
-            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
         ],
         'steps' => [
             "SELECT id, name FROM wp_test_str WHERE name LIKE 'alpha' ORDER BY id",
@@ -240,9 +247,9 @@ return [
     [
         'name' => 'select_regexp_rlike',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_str',
-            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
-            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
         ],
         'steps' => [
             "SELECT id FROM wp_test_str WHERE name REGEXP '^[A-Z]' ORDER BY id",
@@ -252,9 +259,9 @@ return [
     [
         'name' => 'select_order_by_field',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_str',
-            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
-            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
         ],
         'steps' => [
             "SELECT name FROM wp_test_str ORDER BY FIELD(name, 'Gamma123', 'Alpha', 'beta')",
@@ -264,20 +271,29 @@ return [
     [
         'name' => 'select_group_concat',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_str',
-            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
-            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
         ],
         'steps' => [
             "SELECT GROUP_CONCAT(name ORDER BY id SEPARATOR '|') AS names FROM wp_test_str",
         ],
     ],
     [
+        'name' => 'select_group_concat_distinct',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_concat',
+            'CREATE TABLE wp_test_concat (id int NOT NULL, name varchar(30) NOT NULL)',
+            "INSERT INTO wp_test_concat (id, name) VALUES (1, 'beta'), (2, 'alpha'), (3, 'beta'), (4, 'gamma')",
+        ],
+        'sql' => "SELECT GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR '|') AS names FROM wp_test_concat",
+    ],
+    [
         'name' => 'select_calc_found_rows',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_str',
-            'CREATE TABLE wp_test_str (id int NOT NULL, name varchar(30) NOT NULL)',
-            "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')",
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
         ],
         'steps' => [
             'SELECT SQL_CALC_FOUND_ROWS name FROM wp_test_str ORDER BY id LIMIT 1',
@@ -306,8 +322,8 @@ return [
     [
         'name' => 'select_date_format',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_dates',
-            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            WP_TEST_DATES_DROP,
+            WP_TEST_DATES_CREATE,
             "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2026-12-26 15:04:05')",
         ],
         'sql' => "SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS formatted FROM wp_test_dates",
@@ -315,8 +331,8 @@ return [
     [
         'name' => 'select_unix_timestamp',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_dates',
-            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            WP_TEST_DATES_DROP,
+            WP_TEST_DATES_CREATE,
             "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2026-12-26 15:04:05')",
         ],
         'steps' => [
@@ -396,8 +412,8 @@ return [
     [
         'name' => 'select_year_month_day',
         'setup' => [
-            'DROP TABLE IF EXISTS wp_test_dates',
-            'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)',
+            WP_TEST_DATES_DROP,
+            WP_TEST_DATES_CREATE,
             "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2024-03-15 10:20:30'), (2, '2025-12-01 00:00:00')",
         ],
         'sql' => 'SELECT YEAR(created_at) AS y, MONTH(created_at) AS m, DAY(created_at) AS d FROM wp_test_dates ORDER BY id',

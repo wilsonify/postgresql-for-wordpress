@@ -6,7 +6,12 @@ include_once PG4WP_ROOT . '/driver_pgsql_rewrite.php';
 
 /**
 * This file implements the postgreSQL driver
-* This file remaps all wpsqli_* calls to postgres equivalents
+* This file remaps all wpsqli_* calls to postgres equivalents.
+*
+* WordPress's patched wpdb calls the wpsqli_* functions by name. Their names,
+* mysqli-compatible signatures, and unused parity parameters (for example
+* $socket and $flags in wpsqli_real_connect) are kept for that external API.
+* sonar-project.properties excludes only those API-compatibility rules here.
 */
 if (!extension_loaded('pgsql')) {
     wp_die('Your PHP installation appears to be missing the PostgreSQL extension which is required by WordPress with PG4WP.');
@@ -468,7 +473,7 @@ function wpsqli_rollback(&$connection, $flags = 0, $name = null)
     pg_query($connection, "ROLLBACK");
 }
 
-function get_primary_key_for_table(&$connection, $table)
+function getPrimaryKeyForTable(&$connection, $table)
 {
     $query = <<<SQL
     SELECT a.attname, i.indisprimary
@@ -522,7 +527,7 @@ function wpsqli_query(&$connection, $query, $result_mode = 0)
     // Store the initial SQL query
     $initial = $query;
     // Rewrite the SQL query for compatibility with Postgres
-    $sql = pg4wp_rewrite($query);
+    $sql = pg4wpRewrite($query);
 
     // Execute the SQL query and store the result
     if (PG4WP_DEBUG) {
@@ -575,7 +580,7 @@ function pg4wpCacheInsertIdFromResult(&$connection, $sql, $query, $result)
         return;
     }
 
-    $primaryKey = get_primary_key_for_table($connection, $matches[1]);
+    $primaryKey = getPrimaryKeyForTable($connection, $matches[1]);
     // pg_query() returns false on failure and true for statements without a result set.
     $row = (false !== $result && true !== $result) ? pg_fetch_assoc($result) : false;
 
@@ -1070,7 +1075,7 @@ function wpsqli_affected_rows(&$connection)
 }
 
 // Gets the list of sequences from postgres
-function wpsqli_get_list_of_sequences(&$connection)
+function getListOfSequences(&$connection)
 {
     $sql = "SELECT sequencename FROM pg_sequences";
     $result = pg_query($connection, $sql);
@@ -1087,7 +1092,7 @@ function wpsqli_get_list_of_sequences(&$connection)
 }
 
 // Get the primary sequence for a table
-function wpsqli_get_primary_sequence_for_table(&$connection, $table)
+function getPrimarySequenceForTable(&$connection, $table)
 {
     // A WP transient could be used here for object caching
     global $sequence_lookup;
@@ -1099,7 +1104,7 @@ function wpsqli_get_primary_sequence_for_table(&$connection, $table)
         return $sequence_lookup[$table];
     }
 
-    $sequences = wpsqli_get_list_of_sequences($connection);
+    $sequences = getListOfSequences($connection);
     foreach($sequences as $sequence) {
         if (strncmp($sequence, $table, strlen($table)) === 0) {
             $sequence_lookup[$table] = $sequence;
@@ -1136,7 +1141,7 @@ function wpsqli_insert_id(&$connection = null)
         $sql = 'NO QUERY';
         $data = 0;
     } else {
-        $seq = wpsqli_get_primary_sequence_for_table($connection, $table);
+        $seq = getPrimarySequenceForTable($connection, $table);
         $lastq = $GLOBALS['pg4wp_last_insert'];
         // Double quoting is needed to prevent seq from being lowercased automatically
         $sql = "SELECT CURRVAL('\"$seq\"')";

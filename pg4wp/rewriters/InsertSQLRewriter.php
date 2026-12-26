@@ -6,10 +6,26 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
     public function rewrite(): string
     {
-        global $wpdb;
+        $sql = $this->addIntoKeyword($this->original());
+        $sql = $this->rewriteInsertSet($sql);
 
-        $sql = $this->original();
+        // Those are used when we need to set the date to now() in gmt time
+        $sql = str_replace("'0000-00-00 00:00:00'", 'now() AT TIME ZONE \'gmt\'', $sql);
+        $sql = str_replace('utc_timestamp()', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
 
+        $sql = $this->splitOptionsMultipleValues($sql);
+        $sql = $this->rewriteDuplicateOrIgnore($sql);
+
+        // To avoid Encoding errors when inserting data coming from outside
+        if (preg_match('/^./us', $sql) != 1) {
+            $sql = utf8_encode($sql);
+        }
+
+        return $this->appendReturning($sql);
+    }
+
+    private function addIntoKeyword(string $sql): string
+    {
         // MySQL allows INSERT without INTO (Action Scheduler uses it for logs).
         if (preg_match('/^(\s*INSERT)\s+(.*)$/is', $sql, $im)) {
             $rest = $im[2];
@@ -19,52 +35,58 @@ class InsertSQLRewriter extends AbstractSQLRewriter
             }
             $sql = $im[1] . ' ' . $rest;
         }
+        return $sql;
+    }
 
+    private function rewriteInsertSet(string $sql): string
+    {
         // MySQL INSERT ... SET col = value, ... -> INSERT ... (cols) VALUES (...).
-        if (preg_match('/^(\s*INSERT\s+(?:IGNORE\s+)?INTO\s+`?[a-zA-Z0-9_]+`?)\s+SET\s+(.+)$/is', $sql, $m)) {
-            $assignments = SQLRewriteUtils::splitTopLevel($m[2], ',');
-            $cols = [];
-            $vals = [];
-            foreach ($assignments as $assignment) {
-                $parts = SQLRewriteUtils::splitTopLevelKeyword($assignment, '=');
-                if (count($parts) !== 2) {
-                    // Fallback for assignments without spaces around "=".
-                    $parts = explode('=', $assignment, 2);
-                }
-                if (count($parts) !== 2) {
-                    continue;
-                }
-                $cols[] = trim($parts[0]);
-                $vals[] = trim($parts[1]);
-            }
-            if (!empty($cols)) {
-                $sql = $m[1] . ' (' . implode(', ', $cols) . ') VALUES (' . implode(', ', $vals) . ')';
-            }
+        if (!preg_match('/^(\s*INSERT\s+(?:IGNORE\s+)?INTO\s+`?\w+`?)\s+SET\s+(.+)$/is', $sql, $m)) {
+            return $sql;
         }
+        $assignments = SQLRewriteUtils::splitTopLevel($m[2], ',');
+        $cols = [];
+        $vals = [];
+        foreach ($assignments as $assignment) {
+            $parts = SQLRewriteUtils::splitTopLevelKeyword($assignment, '=');
+            if (count($parts) !== 2) {
+                // Fallback for assignments without spaces around "=".
+                $parts = explode('=', $assignment, 2);
+            }
+            if (count($parts) !== 2) {
+                continue;
+            }
+            $cols[] = trim($parts[0]);
+            $vals[] = trim($parts[1]);
+        }
+        if (!empty($cols)) {
+            $sql = $m[1] . ' (' . implode(', ', $cols) . ') VALUES (' . implode(', ', $vals) . ')';
+        }
+        return $sql;
+    }
 
-        // Those are used when we need to set the date to now() in gmt time
-        $sql = str_replace("'0000-00-00 00:00:00'", 'now() AT TIME ZONE \'gmt\'', $sql);
-        $sql = str_replace('utc_timestamp()', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
+    private function splitOptionsMultipleValues(string $sql): string
+    {
+        global $wpdb;
 
         // Multiple values group when calling INSERT INTO don't always work
         if (isset($wpdb->options) && false !== strpos($sql, $wpdb->options) && false !== strpos($sql, '), (')) {
-            $sql = $this->splitMultipleValues($sql);
+            return $this->splitMultipleValues($sql);
         }
+        return $sql;
+    }
 
+    private function rewriteDuplicateOrIgnore(string $sql): string
+    {
         // Swap ON DUPLICATE KEY SYNTAX. Handle IGNORE separately.
         if (false !== stripos($sql, self::ON_DUPLICATE_KEY)) {
-            $sql = $this->rewriteOnDuplicateKey($sql);
-        } elseif (preg_match('/^\s*INSERT\s+IGNORE\b/i', $sql)) {
+            return $this->rewriteOnDuplicateKey($sql);
+        }
+        if (preg_match('/^\s*INSERT\s+IGNORE\b/i', $sql)) {
             $sql = preg_replace('/^\s*INSERT\s+IGNORE\b/i', 'INSERT', $sql, 1);
-            $sql = $this->insertBeforeReturningOrEnd($sql, ' ON CONFLICT DO NOTHING');
+            return $this->insertBeforeReturningOrEnd($sql, ' ON CONFLICT DO NOTHING');
         }
-
-        // To avoid Encoding errors when inserting data coming from outside
-        if (preg_match('/^./us', $sql, $ar) != 1) {
-            $sql = utf8_encode($sql);
-        }
-
-        return $this->appendReturning($sql);
+        return $sql;
     }
 
     private function insertBeforeReturningOrEnd(string $sql, string $clause): string
@@ -137,8 +159,8 @@ class InsertSQLRewriter extends AbstractSQLRewriter
             $col = trim($parts[0], " \t\n\r\"");
             $rhs = trim($parts[1]);
             // MySQL VALUES(col) refers to the value proposed for insertion.
-            $rhs = preg_replace('/\bVALUES\s*\(\s*"?([a-zA-Z0-9_]+)"?\s*\)/i', 'EXCLUDED."$1"', $rhs);
-            if (preg_match('/^EXCLUDED\."?([a-zA-Z0-9_]+)"?$/', $rhs, $m)) {
+            $rhs = preg_replace('/\bVALUES\s*\(\s*"?(\w+)"?\s*\)/i', 'EXCLUDED."$1"', $rhs);
+            if (preg_match('/^EXCLUDED\."?(\w+)"?$/', $rhs, $m)) {
                 $rhs = 'EXCLUDED."' . $m[1] . '"';
             }
             $updateCols[] = $col;
@@ -158,39 +180,23 @@ class InsertSQLRewriter extends AbstractSQLRewriter
 
     private function choosePrimaryKey(string $tableSection, array $updateCols): string
     {
+        $primaryKey = $updateCols[0] ?? '';
         if (preg_match('/woocommerce_sessions/i', $tableSection)) {
-            return 'session_key';
+            $primaryKey = 'session_key';
+        } elseif (in_array('option_name', $updateCols, true)) {
+            $primaryKey = 'option_name';
+        } elseif (in_array('meta_name', $updateCols, true)) {
+            $primaryKey = 'meta_name';
+        } elseif (preg_match('/wp_options\b/i', $tableSection)) {
+            $primaryKey = 'option_name';
+        } elseif (preg_match('/wp_sitemeta\b/i', $tableSection)) {
+            $primaryKey = 'meta_key';
+        } elseif (preg_match('/wp_(?:term|post|comment)meta\b/i', $tableSection)) {
+            $primaryKey = 'meta_id';
+        } elseif (preg_match('/wp_usermeta\b/i', $tableSection)) {
+            $primaryKey = 'umeta_id';
         }
-
-        if (in_array('option_name', $updateCols, true)) {
-            return 'option_name';
-        }
-
-        if (in_array('meta_name', $updateCols, true)) {
-            return 'meta_name';
-        }
-
-        // WordPress/WooCommerce tables with well-known unique keys.
-        if (preg_match('/wp_options\b/i', $tableSection)) {
-            return 'option_name';
-        }
-        if (preg_match('/wp_sitemeta\b/i', $tableSection)) {
-            return 'meta_key';
-        }
-        if (preg_match('/wp_termmeta\b/i', $tableSection)) {
-            return 'meta_id';
-        }
-        if (preg_match('/wp_postmeta\b/i', $tableSection)) {
-            return 'meta_id';
-        }
-        if (preg_match('/wp_usermeta\b/i', $tableSection)) {
-            return 'umeta_id';
-        }
-        if (preg_match('/wp_commentmeta\b/i', $tableSection)) {
-            return 'meta_id';
-        }
-
-        return $updateCols[0] ?? '';
+        return $primaryKey;
     }
 
     private function appendReturning(string $sql): string

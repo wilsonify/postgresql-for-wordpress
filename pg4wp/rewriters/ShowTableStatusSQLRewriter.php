@@ -8,7 +8,7 @@ class ShowTableStatusSQLRewriter extends AbstractSQLRewriter
         $schema = 'public';
         $like = null;
 
-        if (preg_match("/SHOW\\s+TABLE\\s+STATUS(?:\\s+FROM\\s+`?([a-zA-Z0-9_]+)`?)?\\s+LIKE\\s+(['\"])(.*?)\\2/i", $sql, $m)) {
+        if (preg_match("/SHOW\\s+TABLE\\s+STATUS(?:\\s+FROM\\s+`?(\\w+)`?)?\\s+LIKE\\s+(['\"])(.*?)\\2/i", $sql, $m)) {
             if (!empty($m[1])) {
                 $schema = $m[1];
             }

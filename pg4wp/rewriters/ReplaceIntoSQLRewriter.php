@@ -74,19 +74,17 @@ class ReplaceIntoSQLRewriter extends AbstractSQLRewriter
 
     private function choosePrimaryKey(string $tableName, array $updateCols): string
     {
+        $primaryKey = $updateCols[0] ?? '';
         if (preg_match('/woocommerce_sessions$/i', $tableName)) {
-            return 'session_key';
+            $primaryKey = 'session_key';
+        } elseif (in_array('option_name', $updateCols, true)) {
+            $primaryKey = 'option_name';
+        } elseif (in_array('meta_name', $updateCols, true)) {
+            $primaryKey = 'meta_name';
+        } elseif (in_array('meta_key', $updateCols, true) && preg_match('/sitemeta$/i', $tableName)) {
+            $primaryKey = 'meta_key';
         }
-        if (in_array('option_name', $updateCols, true)) {
-            return 'option_name';
-        }
-        if (in_array('meta_name', $updateCols, true)) {
-            return 'meta_name';
-        }
-        if (in_array('meta_key', $updateCols, true) && preg_match('/sitemeta$/i', $tableName)) {
-            return 'meta_key';
-        }
-        return $updateCols[0] ?? '';
+        return $primaryKey;
     }
 
     private function buildUpdateSection(array $updateCols, string $primaryKey, bool $quotedStyle): string
