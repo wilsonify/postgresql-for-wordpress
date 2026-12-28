@@ -220,6 +220,18 @@ return [
         ],
     ],
     [
+        'name' => 'update_cast_as_binary_backtick_identifier',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_sessions',
+            'CREATE TABLE wp_test_sessions (session_key varchar(32) NOT NULL, session_value longtext NOT NULL, PRIMARY KEY (session_key))',
+            "INSERT INTO wp_test_sessions (session_key, session_value) VALUES ('abc', 'old')",
+        ],
+        'steps' => [
+            "UPDATE wp_test_sessions SET session_value = 'new' WHERE session_key = 'abc' AND CAST(`session_value` AS BINARY) = CAST('old' AS BINARY)",
+            'SELECT session_key, session_value FROM wp_test_sessions',
+        ],
+    ],
+    [
         'name' => 'delete_order_by_limit',
         'setup' => [
             'DROP TABLE IF EXISTS wp_test_delete',

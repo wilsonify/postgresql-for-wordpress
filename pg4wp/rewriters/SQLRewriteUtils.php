@@ -195,7 +195,11 @@ class SQLRewriteUtils
                 return null;
             }
             $type = self::normalizeCastType(trim($parts[1]));
-            return 'CAST(' . trim($parts[0]) . ' AS ' . $type . ')';
+            $expr = trim($parts[0]);
+            if (preg_match('/^`?[A-Za-z_][A-Za-z0-9_]*`?(?:\.`?[A-Za-z_][A-Za-z0-9_]*`?)*$/', $expr)) {
+                $expr = str_replace('`', '', $expr);
+            }
+            return 'CAST(' . $expr . ' AS ' . $type . ')';
         });
 
         return self::rewriteFunctionCalls($sql, 'CONVERT', static function (string $raw, array $args): ?string {
