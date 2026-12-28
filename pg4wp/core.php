@@ -11,7 +11,12 @@
 
 // This is required by class-wpdb so we must load it first
 require_once ABSPATH . '/wp-includes/version.php';
-require_once ABSPATH . '/wp-includes/cache.php';
+// A drop-in (object-cache.php) supplies WP_Object_Cache and the wp_cache_*
+// API itself. Loading cache.php here would define them too early and stop
+// WordPress from ever loading the drop-in.
+if ( ! defined( 'WP_CONTENT_DIR' ) || ! file_exists( WP_CONTENT_DIR . '/object-cache.php' ) ) {
+    require_once ABSPATH . '/wp-includes/cache.php';
+}
 require_once ABSPATH . '/wp-includes/l10n.php';
 
 // Load the driver defined in 'db.php'
