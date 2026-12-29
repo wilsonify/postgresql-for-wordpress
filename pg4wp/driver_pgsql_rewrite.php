@@ -145,6 +145,7 @@ function pg4wpRewrite($sql)
     global $wpdb;
 
     $initial = $sql;
+    $sql = SQLRewriteUtils::convertDoubleQuotedStringLiterals($sql);
     $rewriter = createSQLRewriter(trim($sql));
     $rewriterType = $rewriter->type();
     $sql = $rewriter->rewrite();

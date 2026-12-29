@@ -667,6 +667,137 @@ class SQLRewriteUtils
     }
 
     /**
+     * MySQL (without ANSI_QUOTES) treats double-quoted text as string literals.
+     * Convert those literals before the translators emit PostgreSQL identifiers
+     * with double quotes.
+     */
+    public static function convertDoubleQuotedStringLiterals(string $sql): string
+    {
+        $out = '';
+        $len = strlen($sql);
+        $i = 0;
+        while ($i < $len) {
+            $commentEnd = self::commentEndAt($sql, $i);
+            if ($commentEnd !== null) {
+                $out .= substr($sql, $i, $commentEnd - $i);
+                $i = $commentEnd;
+                continue;
+            }
+            $char = $sql[$i];
+            if ($char === "'" || $char === '`') {
+                $end = self::findQuoteEnd($sql, $i);
+                $out .= substr($sql, $i, $end - $i);
+                $i = $end;
+                continue;
+            }
+            if ($char === '"') {
+                $parsed = self::parseDoubleQuotedLiteralAt($sql, $i);
+                if ($parsed !== null) {
+                    [$decoded, $end] = $parsed;
+                    if (!self::shouldConvertDoubleQuotedLiteral($sql, $i, $end, $decoded)) {
+                        $out .= substr($sql, $i, $end - $i);
+                        $i = $end;
+                        continue;
+                    }
+                    $decoded = str_replace("\0", PG4WP_NUL_SENTINEL, $decoded);
+                    $out .= "'" . str_replace("'", "''", $decoded) . "'";
+                    $i = $end;
+                    continue;
+                }
+            }
+            $out .= $char;
+            $i++;
+        }
+        return $out;
+    }
+
+    /**
+     * Keep PostgreSQL-style double-quoted identifiers used by dbDelta while
+     * converting MySQL double-quoted string values to standard literals.
+     */
+    private static function shouldConvertDoubleQuotedLiteral(string $sql, int $start, int $end, string $decoded): bool
+    {
+        if (preg_match('/^\w+$/', $decoded) !== 1) {
+            return true;
+        }
+        $before = rtrim(substr($sql, 0, $start));
+        $prevChar = $before === '' ? '' : substr($before, -1);
+        if ($prevChar === '.') {
+            return false;
+        }
+        $after = ltrim(substr($sql, $end));
+        $typeKeywords = [
+            'int', 'integer', 'bigint', 'smallint', 'mediumint', 'tinyint', 'varchar', 'char',
+            'text', 'tinytext', 'mediumtext', 'longtext', 'datetime', 'timestamp', 'date', 'time',
+            'decimal', 'numeric', 'float', 'double', 'real', 'blob', 'longblob', 'mediumblob',
+            'tinyblob', 'binary', 'varbinary', 'enum', 'set', 'json', 'jsonb', 'bool', 'boolean', 'year',
+        ];
+        if (preg_match('/^([A-Za-z_]+)/', $after, $nextMatch)
+            && in_array(strtolower($nextMatch[1]), $typeKeywords, true)) {
+            return false;
+        }
+        $prevWord = preg_match('/([A-Za-z_]\w*)$/', $before, $wordMatch) ? strtolower($wordMatch[1]) : '';
+        $identifierKeywords = [
+            'into', 'from', 'join', 'update', 'table', 'conflict', 'index', 'key',
+            'references', 'column', 'columns', 'excluded', 'rename', 'alter', 'create',
+        ];
+        if (in_array($prevWord, $identifierKeywords, true)) {
+            return false;
+        }
+        if ($prevChar === '(' || $prevChar === ',') {
+            if (preg_match_all('/[A-Za-z_]\w*/', $before, $words) > 0) {
+                $allWords = array_map('strtolower', $words[0]);
+                for ($index = count($allWords) - 1; $index >= 0; $index--) {
+                    $word = $allWords[$index];
+                    if ($word === 'values') {
+                        return true;
+                    }
+                    if (in_array($word, $identifierKeywords, true)
+                        || in_array($word, ['unique', 'primary', 'insert', 'constraint'], true)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return array{0:string,1:int}|null
+     */
+    private static function parseDoubleQuotedLiteralAt(string $sql, int $start): ?array
+    {
+        $len = strlen($sql);
+        $decoded = '';
+        $i = $start + 1;
+        while ($i < $len) {
+            $char = $sql[$i];
+            if ($char === '\\') {
+                if ($i + 1 >= $len) {
+                    $decoded .= '\\';
+                    $i++;
+                    continue;
+                }
+                $next = $sql[$i + 1];
+                $decoded .= self::LITERAL_ESCAPES[$next] ?? ('\\' . $next);
+                $i += 2;
+                continue;
+            }
+            if ($char === '"') {
+                if ($i + 1 < $len && $sql[$i + 1] === '"') {
+                    $decoded .= '"';
+                    $i += 2;
+                    continue;
+                }
+                return [$decoded, $i + 1];
+            }
+            $decoded .= $char;
+            $i++;
+        }
+        return null;
+    }
+
+    /**
      * Decode MySQL string escapes and re-emit PostgreSQL standard string literals.
      */
     public static function normalizeStringLiterals(string $sql): string

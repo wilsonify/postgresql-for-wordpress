@@ -45,6 +45,12 @@ final class CompatibilityTest extends TestCase
         $this->assertStringContainsString('EXTRACT(EPOCH FROM CAST(', $sql);
     }
 
+    public function test_double_quoted_mysql_string_literals_are_converted(): void
+    {
+        $sql = pg4wpRewrite('SELECT "hello", "a""b" FROM wp_test_case WHERE status = "failed"');
+        $this->assertSame("SELECT 'hello', 'a\"b' FROM wp_test_case WHERE status = 'failed'", $sql);
+    }
+
     public function test_case_when_numeric_condition_is_cast_to_boolean(): void
     {
         $sql = pg4wpRewrite("SELECT CASE WHEN (CASE WHEN grp = 'a' THEN 1 ELSE 0 END) THEN 1 ELSE 0 END AS match FROM wp_test_case");
