@@ -2,26 +2,38 @@
 
 class InsertSQLRewriter extends AbstractSQLRewriter
 {
-    private const ON_DUPLICATE_KEY = 'ON DUPLICATE KEY UPDATE';
-
     public function rewrite(): string
     {
-        $sql = $this->addIntoKeyword($this->original());
+        $ignore = false;
+        $sql = $this->stripInsertModifiers($this->original(), $ignore);
+        $sql = $this->addIntoKeyword($sql);
         $sql = $this->rewriteInsertSet($sql);
 
         // Those are used when we need to set the date to now() in gmt time
-        $sql = str_replace("'0000-00-00 00:00:00'", 'now() AT TIME ZONE \'gmt\'', $sql);
+        $sql = str_replace("'0000-00-00 00:00:00'", "now() AT TIME ZONE 'gmt'", $sql);
         $sql = str_replace('utc_timestamp()', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
+        $sql = SQLRewriteFunctions::rewriteScalarFunctions($sql);
+        $sql = SQLRewriteUtils::rewriteCastTypes($sql);
+        $sql = $this->rewriteByteaValues($sql);
 
-        $sql = $this->splitOptionsMultipleValues($sql);
-        $sql = $this->rewriteDuplicateOrIgnore($sql);
-
-        // To avoid Encoding errors when inserting data coming from outside
-        if (preg_match('/^./us', $sql) != 1) {
-            $sql = utf8_encode($sql);
+        $duplicate = SQLRewriteUtils::findTopLevelPatternPosition($sql, '\bON\s+DUPLICATE\s+KEY\s+UPDATE\b');
+        if ($duplicate !== null) {
+            $sql = $this->rewriteOnDuplicateKey($sql, $duplicate);
+        } elseif ($ignore) {
+            $sql = $this->insertBeforeEnd($sql, ' ON CONFLICT DO NOTHING');
         }
 
         return $this->appendReturning($sql);
+    }
+
+    private function stripInsertModifiers(string $sql, bool &$ignore): string
+    {
+        $sql = ltrim($sql);
+        if (!preg_match('/^INSERT\s+((?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\s+)*)/i', $sql, $m)) {
+            return $sql;
+        }
+        $ignore = preg_match('/\bIGNORE\b/i', $m[1]) === 1;
+        return 'INSERT ' . ltrim(substr($sql, strlen($m[0])));
     }
 
     private function addIntoKeyword(string $sql): string
@@ -41,7 +53,7 @@ class InsertSQLRewriter extends AbstractSQLRewriter
     private function rewriteInsertSet(string $sql): string
     {
         // MySQL INSERT ... SET col = value, ... -> INSERT ... (cols) VALUES (...).
-        if (!preg_match('/^(\s*INSERT\s+(?:IGNORE\s+)?INTO\s+`?\w+`?)\s+SET\s+(.+)$/is', $sql, $m)) {
+        if (!preg_match('/^(\s*INSERT\s+INTO\s+[`"\w.]+)\s+SET\s+(.+)$/is', $sql, $m)) {
             return $sql;
         }
         $assignments = SQLRewriteUtils::splitTopLevel($m[2], ',');
@@ -50,7 +62,6 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         foreach ($assignments as $assignment) {
             $parts = SQLRewriteUtils::splitTopLevelKeyword($assignment, '=');
             if (count($parts) !== 2) {
-                // Fallback for assignments without spaces around "=".
                 $parts = explode('=', $assignment, 2);
             }
             if (count($parts) !== 2) {
@@ -65,84 +76,97 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         return $sql;
     }
 
-    private function splitOptionsMultipleValues(string $sql): string
+    /**
+     * @return array{INSERT:[0],1}
+     */
+    private function parseInsertHeader(string $sql): ?array
     {
-        global $wpdb;
-
-        // Multiple values group when calling INSERT INTO don't always work
-        if (isset($wpdb->options) && false !== strpos($sql, $wpdb->options) && false !== strpos($sql, '), (')) {
-            return $this->splitMultipleValues($sql);
+        if (!preg_match('/^\s*INSERT\s+INTO\s+([`"\w.]+)\s*(?:\(([^)]*)\))?/i', $sql, $m)) {
+            return null;
         }
-        return $sql;
+        $table = trim($m[1], "`\"'");
+        $columns = [];
+        if (isset($m[2]) && $m[2] !== '') {
+            foreach (SQLRewriteUtils::splitTopLevel($m[2], ',') as $column) {
+                $name = trim($column, " \t\n\r`\"");
+                if ($name !== '') {
+                    $columns[] = $name;
+                }
+            }
+        }
+        return ['table' => $table, 'columns' => $columns, 'header_end' => strlen($m[0]), 'raw' => $m[0]];
     }
 
-    private function rewriteDuplicateOrIgnore(string $sql): string
+    private function rewriteByteaValues(string $sql): string
     {
-        // Swap ON DUPLICATE KEY SYNTAX. Handle IGNORE separately.
-        if (false !== stripos($sql, self::ON_DUPLICATE_KEY)) {
-            return $this->rewriteOnDuplicateKey($sql);
-        }
-        if (preg_match('/^\s*INSERT\s+IGNORE\b/i', $sql)) {
-            $sql = preg_replace('/^\s*INSERT\s+IGNORE\b/i', 'INSERT', $sql, 1);
-            return $this->insertBeforeReturningOrEnd($sql, ' ON CONFLICT DO NOTHING');
-        }
-        return $sql;
-    }
-
-    private function insertBeforeReturningOrEnd(string $sql, string $clause): string
-    {
-        $endOfStatement = $this->findSemicolon($sql);
-        if ($endOfStatement === false) {
-            return rtrim($sql) . $clause;
-        }
-        return substr($sql, 0, $endOfStatement) . $clause . substr($sql, $endOfStatement);
-    }
-
-    private function splitMultipleValues(string $sql): string
-    {
-        $pattern = '/INSERT INTO.+?VALUES/i';
-        preg_match($pattern, $sql, $matches);
-        if (!isset($matches[0])) {
+        $header = $this->parseInsertHeader($sql);
+        if ($header === null) {
             return $sql;
         }
-        $insert = $matches[0];
-
-        return str_replace('), (', ');' . $insert . '(', $sql);
+        $valuesPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'VALUES', $header['header_end']);
+        if ($valuesPos === null) {
+            return $sql;
+        }
+        $end = SQLRewriteUtils::findTopLevelPatternPosition($sql, '\bON\s+DUPLICATE\s+KEY\s+UPDATE\b', $valuesPos);
+        $endPos = $end !== null ? $end[0] : strlen($sql);
+        $valuesSql = substr($sql, $valuesPos, $endPos - $valuesPos);
+        $converted = SQLRewriteSchema::convertByteaLiteralsInValues($header['table'], $header['columns'], $valuesSql);
+        if ($converted === $valuesSql) {
+            return $sql;
+        }
+        return substr($sql, 0, $valuesPos) . $converted . substr($sql, $endPos);
     }
 
-    private function rewriteOnDuplicateKey(string $sql): string
+    /**
+     * @param array{0:int,1:int} $duplicate
+     */
+    private function rewriteOnDuplicateKey(string $sql, array $duplicate): string
     {
-        $convertedStatements = [];
-
-        foreach ($this->splitStatements($sql) as $statement) {
-            $statement = trim($statement);
-
-            if (empty($statement)) {
-                continue;
-            }
-
-            $convertedStatements[] = $this->convertStatement($statement);
+        $before = substr($sql, 0, $duplicate[0]);
+        $after = substr($sql, $duplicate[0] + $duplicate[1]);
+        $trailing = '';
+        if (preg_match('/;\s*$/', $after, $tm)) {
+            $trailing = $tm[0];
+            $after = substr($after, 0, strlen($after) - strlen($tm[0]));
         }
-
-        return implode('; ', $convertedStatements);
+        $header = $this->parseInsertHeader($before);
+        if ($header === null) {
+            return $sql;
+        }
+        $forceQuote = strpos($header['raw'], '`') !== false;
+        if ($forceQuote) {
+            $before = SQLRewriteUtils::convertBackticksToQuotes($before);
+        }
+        $updateParts = $this->parseUpdateAssignments($after, $forceQuote);
+        if (empty($updateParts['cols']) && trim($after) !== '') {
+            return $sql;
+        }
+        $target = SQLRewriteSchema::resolveConflictColumns(
+            $header['table'],
+            $header['columns'],
+            $updateParts['cols']
+        );
+        if (empty($target)) {
+            return rtrim($before) . $trailing;
+        }
+        $targetSql = [];
+        foreach ($target as $column) {
+            $targetSql[] = SQLRewriteUtils::formatIdentifier($column, $forceQuote);
+        }
+        $separator = substr($before, strlen(rtrim($before)));
+        if ($separator === '') {
+            $separator = ' ';
+        }
+        return rtrim($before) . $separator . 'ON CONFLICT (' . implode(', ', $targetSql) . ') DO UPDATE SET '
+            . implode(', ', $updateParts['assignments']) . $trailing;
     }
 
-    private function convertStatement(string $statement): string
+    /**
+     * @return array{cols:string[],assignments:string[]}
+     */
+    private function parseUpdateAssignments(string $updateSection, bool $forceQuote): array
     {
-        $statement = str_replace('`', '"', $statement);
-
-        $insertIndex = stripos($statement, 'INSERT INTO');
-        $valuesIndex = stripos($statement, 'VALUES');
-        $onDuplicateKeyIndex = stripos($statement, self::ON_DUPLICATE_KEY);
-        if ($insertIndex === false || $valuesIndex === false || $onDuplicateKeyIndex === false) {
-            return $statement;
-        }
-
-        $tableSection = trim(substr($statement, $insertIndex, $valuesIndex - $insertIndex));
-        $valuesSection = trim(substr($statement, $valuesIndex, $onDuplicateKeyIndex - $valuesIndex));
-        $updateSection = trim(substr($statement, $onDuplicateKeyIndex + strlen(self::ON_DUPLICATE_KEY)));
-
-        $updateCols = [];
+        $cols = [];
         $assignments = [];
         foreach (SQLRewriteUtils::splitTopLevel($updateSection, ',') as $assignment) {
             $assignment = trim($assignment);
@@ -156,47 +180,23 @@ class InsertSQLRewriter extends AbstractSQLRewriter
             if (count($parts) !== 2) {
                 continue;
             }
-            $col = trim($parts[0], " \t\n\r\"");
+            $col = trim($parts[0], " \t\n\r\"`");
+            $col = preg_replace('/^.*\./', '', $col);
             $rhs = trim($parts[1]);
-            // MySQL VALUES(col) refers to the value proposed for insertion.
-            $rhs = preg_replace('/\bVALUES\s*\(\s*"?(\w+)"?\s*\)/i', 'EXCLUDED."$1"', $rhs);
-            if (preg_match('/^EXCLUDED\."?(\w+)"?$/', $rhs, $m)) {
-                $rhs = 'EXCLUDED."' . $m[1] . '"';
-            }
-            $updateCols[] = $col;
-            $assignments[] = '"' . $col . '" = ' . $rhs;
+            $rhs = SQLRewriteUtils::replaceValuesReferences($rhs, $forceQuote);
+            $cols[] = $col;
+            $assignments[] = SQLRewriteUtils::formatIdentifier($col, $forceQuote) . ' = ' . $rhs;
         }
-
-        $primaryKey = $this->choosePrimaryKey($tableSection, $updateCols);
-
-        return sprintf(
-            '%s %s ON CONFLICT ("%s") DO UPDATE SET %s',
-            $tableSection,
-            $valuesSection,
-            $primaryKey,
-            implode(', ', $assignments)
-        );
+        return ['cols' => $cols, 'assignments' => $assignments];
     }
 
-    private function choosePrimaryKey(string $tableSection, array $updateCols): string
+    private function insertBeforeEnd(string $sql, string $clause): string
     {
-        $primaryKey = $updateCols[0] ?? '';
-        if (preg_match('/woocommerce_sessions/i', $tableSection)) {
-            $primaryKey = 'session_key';
-        } elseif (in_array('option_name', $updateCols, true)) {
-            $primaryKey = 'option_name';
-        } elseif (in_array('meta_name', $updateCols, true)) {
-            $primaryKey = 'meta_name';
-        } elseif (preg_match('/wp_options\b/i', $tableSection)) {
-            $primaryKey = 'option_name';
-        } elseif (preg_match('/wp_sitemeta\b/i', $tableSection)) {
-            $primaryKey = 'meta_key';
-        } elseif (preg_match('/wp_(?:term|post|comment)meta\b/i', $tableSection)) {
-            $primaryKey = 'meta_id';
-        } elseif (preg_match('/wp_usermeta\b/i', $tableSection)) {
-            $primaryKey = 'umeta_id';
+        $endOfStatement = $this->findSemicolon($sql);
+        if ($endOfStatement === false) {
+            return rtrim($sql) . $clause;
         }
-        return $primaryKey;
+        return rtrim(substr($sql, 0, $endOfStatement)) . $clause . substr($sql, $endOfStatement);
     }
 
     private function appendReturning(string $sql): string
@@ -204,64 +204,15 @@ class InsertSQLRewriter extends AbstractSQLRewriter
         if (false !== stripos($sql, 'RETURNING')) {
             return $sql;
         }
-
-        $endOfStatement = $this->findSemicolon($sql);
-        if ($endOfStatement === false) {
-            return $sql . ' RETURNING *';
-        }
-
-        return substr($sql, 0, $endOfStatement) . ' RETURNING *' . substr($sql, $endOfStatement);
+        return $this->insertBeforeEnd($sql, ' RETURNING *');
     }
 
-    private function splitStatements(string $sql): array
+    private function findSemicolon(string $sql)
     {
-        $statements = [];
-        $buffer = '';
-        $quote = null;
-
-        for ($i = 0, $len = strlen($sql); $i < $len; $i++) {
-            $char = $sql[$i];
-
-            if ($quote) {
-                if ($char === $quote && $sql[$i - 1] !== '\\') {
-                    $quote = null;
-                }
-            } elseif ($char === '"' || $char === "'") {
-                $quote = $char;
-            } elseif ($char === ';') {
-                $statements[] = $buffer . ';';
-                $buffer = '';
-                continue;
-            }
-
-            $buffer .= $char;
+        $parts = SQLRewriteUtils::splitTopLevel($sql, ';');
+        if (count($parts) > 1) {
+            return strlen($parts[0]);
         }
-
-        if (!empty($buffer)) {
-            $statements[] = $buffer;
-        }
-
-        return $statements;
-    }
-
-    private function findSemicolon($sql)
-    {
-        $quoteOpened = false;
-        $parenthesisDepth = 0;
-
-        $sqlAsArray = str_split($sql);
-        for ($i = 0; $i < count($sqlAsArray); $i++) {
-            if (($sqlAsArray[$i] == '"' || $sqlAsArray[$i] == "'") && ($i == 0 || $sqlAsArray[$i - 1] != '\\')) {
-                $quoteOpened = !$quoteOpened;
-            } elseif ($sqlAsArray[$i] == '(' && !$quoteOpened) {
-                $parenthesisDepth++;
-            } elseif ($sqlAsArray[$i] == ')' && !$quoteOpened) {
-                $parenthesisDepth--;
-            } elseif ($sqlAsArray[$i] == ';' && !$quoteOpened && $parenthesisDepth == 0) {
-                return $i;
-            }
-        }
-
         return false;
     }
 }

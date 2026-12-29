@@ -28,14 +28,34 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         ' tinyint'        => ' smallint',
         ' mediumint'    => ' integer',
         ' year'            => ' integer',
+        ' boolean'        => ' smallint',
+        ' bool'            => ' smallint',
+        ' json'            => ' jsonb',
+        ' geometry'        => ' bytea',
+        ' point'           => ' bytea',
+        ' linestring'      => ' bytea',
+        ' polygon'         => ' bytea',
+        ' multipoint'      => ' bytea',
+        ' multilinestring' => ' bytea',
+        ' multipolygon'    => ' bytea',
+        ' geometrycollection' => ' bytea',
     ];
 
     public function rewrite(): string
     {
         $sql = trim($this->original());
+        if (preg_match(
+            '/^CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(IF NOT EXISTS\s+)?([`"\']?[\w.]+[`"\']?)\s+LIKE\s+([`"\']?[\w.]+[`"\']?)\s*;?$/i',
+            $sql,
+            $likeMatch
+        )) {
+            $table = str_replace('.', '_', trim($likeMatch[2], '`"\''));
+            $source = trim($likeMatch[3], '`"\'');
+            return 'CREATE TABLE IF NOT EXISTS ' . $table . ' (LIKE ' . $source . ' INCLUDING ALL);';
+        }
 
         // Normalize CREATE TABLE name and make all creates idempotent.
-        $pattern = '/CREATE TABLE\s+(IF NOT EXISTS\s+)?([`"\']?[\w.]+[`"\']?)\s*\(/i';
+        $pattern = '/CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(IF NOT EXISTS\s+)?([`"\']?[\w.]+[`"\']?)\s*\(/i';
         if (!preg_match($pattern, $sql, $tableMatches)) {
             return $sql;
         }
@@ -57,6 +77,7 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = preg_replace('/\s+COLLATE\s*=\s*\w+/i', '', $sql);
         $sql = preg_replace('/\s+ROW_FORMAT\s*=\s*\w+/i', '', $sql);
         $sql = preg_replace('/\s+COMMENT\s*=\s*(\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*")/i', '', $sql);
+        $sql = $this->stripTableOptions($sql);
 
         // Translate types and some other replacements
         $sql = str_ireplace(
@@ -81,11 +102,18 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = $this->rewriteColumnsWithProtectedNames($sql);
 
         // Support inline KEY / INDEX / UNIQUE KEY entries.
-        $pattern = '/,\s*(UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?(?:KEY|INDEX)\s+(`[^`]+`|"[^"]+"|\w+)\s*\(((?:[^()]|\([^)]*\))*)\)/i';
+        $pattern = '/,\s*(UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?(?:KEY|INDEX)\s+(`[^`]+`|"[^"]+"|\w+)?\s*\(((?:[^()]|\([^)]*\))*)\)/i';
         if (preg_match_all($pattern, $sql, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $match) {
-                $unique = strtoupper(trim($match[1])) === 'UNIQUE' ? 'UNIQUE ' : '';
-                $index = trim($match[2], '`"');
+                $kind = strtoupper(trim($match[1] ?? ''));
+                if ($kind === 'FULLTEXT' || $kind === 'SPATIAL') {
+                    continue;
+                }
+                $unique = $kind === 'UNIQUE' ? 'UNIQUE ' : '';
+                $index = trim($match[2] ?? '', '`"');
+                if ($index === '') {
+                    $index = 'idx_' . substr(base_convert((string) crc32($match[3]), 10, 36), 0, 8);
+                }
                 $columns = $match[3];
                 $columns = preg_replace(['/`/', '/"/', '/\(\d+\)/'], '', $columns);
                 $indexName = $table . '_' . $index;
@@ -101,6 +129,24 @@ class CreateTableSQLRewriter extends AbstractSQLRewriter
         $sql = preg_replace('/\bCONSTRAINT\s+`?\w+`?\s+(PRIMARY KEY|UNIQUE)\b/i', '$1', $sql);
 
         return $sql;
+    }
+
+    private function stripTableOptions(string $sql): string
+    {
+        $sql = rtrim($sql);
+        $hasSemicolon = str_ends_with($sql, ';');
+        if ($hasSemicolon) {
+            $sql = rtrim(substr($sql, 0, -1));
+        }
+        $close = strrpos($sql, ')');
+        if ($close === false) {
+            return $sql . ($hasSemicolon ? ';' : '');
+        }
+        $tail = trim(substr($sql, $close + 1));
+        if ($tail !== '' && preg_match('/^(?:AS\s+)?SELECT\b/i', $tail) === 1) {
+            return $sql . ($hasSemicolon ? ';' : '');
+        }
+        return substr($sql, 0, $close + 1) . ($hasSemicolon ? ';' : '');
     }
 
     private function rewriteNumericType($sql)

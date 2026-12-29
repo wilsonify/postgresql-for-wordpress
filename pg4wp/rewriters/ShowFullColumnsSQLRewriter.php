@@ -9,7 +9,14 @@ class ShowFullColumnsSQLRewriter extends AbstractSQLRewriter
         if (!$table) {
             return 'SELECT NULL::text AS "Field" WHERE false';
         }
-        return $this->generatePostgresShowColumns($table);
+        $result = $this->generatePostgresShowColumns($table);
+        if (preg_match("/LIKE\s+'([^']*)'/i", $sql, $likeMatch)
+            || preg_match('/LIKE\s+"([^"]*)"/i', $sql, $likeMatch)) {
+            $pattern = str_replace("''", "'", $likeMatch[1]);
+            $pattern = str_replace("'", "''", $pattern);
+            $result = 'SELECT * FROM (' . $result . ') AS _pg4wp_cols WHERE "Field" LIKE \'' . $pattern . '\'';
+        }
+        return $result;
     }
 
     protected function extractTableNameFromShowColumns($sql)
@@ -23,7 +30,11 @@ class ShowFullColumnsSQLRewriter extends AbstractSQLRewriter
 
     public function generatePostgresShowColumns($tableName, $schema = "public")
     {
-        $tableName = str_replace("'", "''", (string) $tableName);
+        $tableName = trim((string) $tableName, '`"');
+        if (strpos($tableName, '.') !== false) {
+            $tableName = substr($tableName, strrpos($tableName, '.') + 1);
+        }
+        $tableName = str_replace("'", "''", $tableName);
         return <<<SQL
             SELECT
                 a.attname AS "Field",

@@ -16,12 +16,17 @@ class ShowColumnsSQLRewriter extends AbstractSQLRewriter
         }
 
         $schema = 'public';
+        $table = trim($table, '`"');
+        if (strpos($table, '.') !== false) {
+            $table = substr($table, strrpos($table, '.') + 1);
+        }
         $table_name = str_replace("'", "''", $table);
         $where = '';
-        if (preg_match("/LIKE\s+(['\"])(.*?)\1/i", $sql, $matches)) {
-            $pattern = str_replace("''", "'", $matches[2]);
+        if (preg_match("/LIKE\s+'([^']*)'/i", $sql, $likeMatch)
+            || preg_match('/LIKE\s+"([^"]*)"/i', $sql, $likeMatch)) {
+            $pattern = str_replace("''", "'", $likeMatch[1]);
             $pattern = str_replace("'", "''", $pattern);
-            $where = " AND a.attname LIKE '$pattern'";
+            $where = " AND a.attname LIKE '" . $pattern . "'";
         }
 
         return <<<SQL
@@ -35,7 +40,7 @@ class ShowColumnsSQLRewriter extends AbstractSQLRewriter
                     ELSE ''
                 END) AS "Key",
                 pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS "Default",
-                '' AS "Extra"
+                (CASE WHEN pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) LIKE 'nextval(%' THEN 'auto_increment' ELSE '' END) AS "Extra"
             FROM pg_catalog.pg_attribute a
                 LEFT JOIN pg_catalog.pg_attrdef ad ON (a.attrelid = ad.adrelid AND a.attnum = ad.adnum)
                 LEFT JOIN pg_catalog.pg_index i ON (a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey))

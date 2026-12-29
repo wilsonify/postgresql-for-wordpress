@@ -456,8 +456,7 @@ final class RewriteTest extends TestCase
                 object_lang,
                 source_id)
             VALUES (%d, %s, %d)
-            ON DUPLICATE KEY
-            UPDATE object_id=VALUES(object_id), object_lang=VALUES(object_lang), source_id=VALUES(source_id) RETURNING *;
+            ON CONFLICT (object_id) DO UPDATE SET object_id = EXCLUDED.object_id, object_lang = EXCLUDED.object_lang, source_id = EXCLUDED.source_id RETURNING *;
         SQL;
 
         $postgresql = pg4wpRewrite($sql);

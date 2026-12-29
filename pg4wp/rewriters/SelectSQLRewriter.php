@@ -100,23 +100,41 @@ class SelectSQLRewriter extends AbstractSQLRewriter
 
     private function rewriteFoundRows(): string
     {
-        $sql = $GLOBALS['pg4wp_numrows_query'] ?? '';
+        $sql = trim($GLOBALS['pg4wp_numrows_query'] ?? '');
         if ($sql === '') {
             return 'SELECT 0';
         }
-
-        $sql = preg_replace('/\s+LIMIT\s+\d+(\s*,\s*\d+)?/i', '', $sql);
-        $sql = preg_replace('/\s+ORDER\s+BY\s+.+END\),[^)]+/is', '', $sql);
-        $sql = preg_replace('/\s+ORDER\s+BY\s+[^)]+/i', '', $sql);
-
-        return preg_replace('/SELECT\s+.*?\s+FROM\s+/is', 'SELECT COUNT(*) FROM ', $sql, 1);
+        $sql = rtrim($sql, "; \t\n\r");
+        $queryStart = stripos($sql, 'SELECT');
+        $fromPos = $queryStart === false ? null : SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'FROM', $queryStart + 6);
+        if ($fromPos === null) {
+            return $sql;
+        }
+        foreach (['ORDER BY', 'LIMIT'] as $clause) {
+            $pos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, $clause, $fromPos + 4);
+            if ($pos !== null) {
+                $sql = rtrim(substr($sql, 0, $pos));
+            }
+        }
+        $fromPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, 'FROM', $queryStart + 6);
+        if ($fromPos === null) {
+            return $sql;
+        }
+        return 'SELECT COUNT(*) FROM ' . ltrim(substr($sql, $fromPos + 4));
     }
 
     private function rewriteInformationSchema(string $sql): string
     {
         // WordPress Site Health database size query.
         if (false !== strpos($sql, "SELECT TABLE_NAME AS 'table', TABLE_ROWS AS 'rows', SUM(data_length + index_length)")) {
-            return $this->postgresTableSizeRewrite();
+            $tables = null;
+            if (preg_match('/TABLE_NAME\s+IN\s*\(([^)]*)\)/i', $sql, $inMatch)) {
+                $tables = [];
+                if (preg_match_all("/['\"`]([^'\"`]+)['\"`]/", $inMatch[1], $nameMatches)) {
+                    $tables = $nameMatches[1];
+                }
+            }
+            return $this->postgresTableSizeRewrite('public', $tables);
         }
 
         // WooCommerce System Status database table size query.
@@ -142,39 +160,30 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         global $wpdb;
 
         $sql = SQLRewriteFunctions::rewriteScalarFunctions($sql);
-
-        // MySQL SUM/AVG over text meta values coerces the strings to numbers.
-        $sql = preg_replace_callback('/\b(SUM|AVG)\s*\(\s*(DISTINCT\s+)?([^()]*(?:meta_value|option_value)[^()]*)\)/i', function ($m) {
-            $distinct = !empty($m[2]) ? 'DISTINCT ' : '';
-            return $m[1] . '(' . $distinct . 'CAST(' . trim($m[3]) . ' AS DOUBLE PRECISION))';
-        }, $sql);
-
-        $sql = preg_replace('/(\w+)\.meta_value\s*\+\s*0/i', 'CAST($1.meta_value AS INTEGER)', $sql);
-        $sql = preg_replace('/(?<!\w\.)meta_value\s*\+\s*0/i', 'CAST(meta_value AS INTEGER)', $sql);
-
-        // MySQL supports COLLATE clauses on string literals and columns. PostgreSQL
-        // collation names differ and the actual comparison behaviour is handled by
-        // ILIKE for MySQL's default case-insensitive collation.
-        $sql = preg_replace('/\s+COLLATE\s+\w+/i', '', $sql);
-
-        // Casts and conversions, including CAST(... AS BINARY/CHAR/SIGNED).
         $sql = SQLRewriteUtils::rewriteCastTypes($sql);
 
-        // MySQL REGEXP/RLIKE is case-insensitive with the default collation.
-        $sql = preg_replace('/\bNOT\s+REGEXP\b/i', '!~*', $sql);
-        $sql = preg_replace('/\bNOT\s+RLIKE\b/i', '!~*', $sql);
-        $sql = preg_replace('/\bREGEXP\b/i', '~*', $sql);
-        $sql = preg_replace('/\bRLIKE\b/i', '~*', $sql);
-
-        // MySQL LIKE is case-insensitive by default.
-        $sql = preg_replace('/\bNOT\s+LIKE\b/i', 'NOT ILIKE', $sql);
-        $sql = preg_replace('/\bLIKE\b/i', 'ILIKE', $sql);
-
-        $sql = preg_replace('/\bBINARY\s+([\w.`"]+)/i', 'CAST($1 AS TEXT)', $sql);
-        $sql = preg_replace('/@@(?:SESSION\.)?sql_mode\b/i', "''", $sql);
-        $sql = preg_replace('/\bUTC_TIMESTAMP\s*\(\s*\)/i', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $sql);
-        $sql = preg_replace('/\bCURDATE\s*\(\s*\)/i', 'CURRENT_DATE', $sql);
-        $sql = preg_replace('/\bCURTIME\s*\(\s*\)/i', 'CURRENT_TIME', $sql);
+        $sql = SQLRewriteUtils::transformCode($sql, static function (string $code): string {
+            // MySQL implicitly coerces text meta values in numeric sorting.
+            $code = preg_replace(
+                '/((?:\w+\.)?(?:meta_value|option_value))\s*\+\s*0\b/i',
+                'CAST($1 AS INTEGER)',
+                $code
+            );
+            // MySQL COLLATE names differ from PostgreSQL collations.
+            $code = preg_replace('/\s+COLLATE\s+\w+/i', '', $code);
+            // MySQL REGEXP/RLIKE is case-insensitive with the default collation.
+            $code = preg_replace('/\bNOT\s+REGEXP\b/i', '!~*', $code);
+            $code = preg_replace('/\bNOT\s+RLIKE\b/i', '!~*', $code);
+            $code = preg_replace('/\bREGEXP\b/i', '~*', $code);
+            $code = preg_replace('/\bRLIKE\b/i', '~*', $code);
+            // MySQL LIKE is case-insensitive by default.
+            $code = preg_replace('/\bNOT\s+LIKE\b/i', 'NOT ILIKE', $code);
+            $code = preg_replace('/\bLIKE\b/i', 'ILIKE', $code);
+            $code = preg_replace('/\bUTC_TIMESTAMP\s*(\(\s*\))?/i', "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", $code);
+            $code = preg_replace('/\bCURDATE\s*\(\s*\)/i', 'CURRENT_DATE', $code);
+            $code = preg_replace('/\bCURTIME\s*\(\s*\)/i', 'CURRENT_TIME', $code);
+            return preg_replace('/@@(?:SESSION\.)?sql_mode\b/i', "''", $code);
+        });
 
         $sql = SQLRewriteUtils::convertLimitSyntax($sql);
         $sql = $this->ensureGroupByOrAggregate($sql);
@@ -424,7 +433,7 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         }
         $groupPos = SQLRewriteUtils::findTopLevelKeywordPosition($sql, self::GROUP_BY, $selectEnd);
         $selectList = substr($sql, $selectStart + 6, $selectEnd - $selectStart - 6);
-        if ($groupPos === null || strpos($selectList, '*') !== false) {
+        if ($groupPos === null || $this->hasSelectWildcard($selectList)) {
             return $sql;
         }
         $groupStart = $groupPos + strlen(self::GROUP_BY) + 1;
@@ -438,7 +447,8 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         $groupList = substr($sql, $groupStart, $groupEnd - $groupStart);
         $groupItems = [];
         foreach (SQLRewriteUtils::splitTopLevel($groupList, ',') as $groupItem) {
-            $groupItems[] = preg_replace(self::SPACE_PATTERN, ' ', trim($groupItem));
+            $normalizedGroupItem = rtrim(trim($groupItem), "; \t\n\r");
+            $groupItems[] = preg_replace(self::SPACE_PATTERN, ' ', trim($normalizedGroupItem));
         }
         $result = $sql;
         if (!empty($groupItems)) {
@@ -458,8 +468,20 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         return $result;
     }
 
+    private function hasSelectWildcard(string $selectList): bool
+    {
+        foreach (SQLRewriteUtils::splitTopLevel($selectList, ',') as $item) {
+            $item = trim($item);
+            if ($item === '*' || preg_match('/^[\w`"]+\.\*$/', $item) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function wrapNonAggregatedSelectItem(string $rawItem, array $groupItems, bool &$changed): string
     {
+        $rawItem = trim(rtrim(trim($rawItem), "; \t\n\r"));
         $base = $rawItem;
         $alias = null;
         if (preg_match(self::ALIAS_PATTERN, $rawItem, $match)) {
@@ -468,16 +490,17 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         }
         $normBase = preg_replace(self::SPACE_PATTERN, ' ', $base);
         $isAggregate = preg_match(self::AGGREGATE_PATTERN, $base) === 1;
-        $covered = false;
+        $isConstant = preg_match(self::NUMBER_PATTERN, $normBase) === 1 || preg_match("/^'(?:[^']|'')*'$/u", $normBase) === 1;
+        $covered = $isConstant;
         foreach ($groupItems as $groupItem) {
-            if (strcasecmp($groupItem, $normBase) === 0 || ($alias !== null && strcasecmp(trim($groupItem, '`"'), $alias) === 0)) {
+            $groupAlias = trim($groupItem, "`\"'");
+            if (!$isConstant && (strcasecmp($groupItem, $normBase) === 0 || ($alias !== null && strcasecmp($groupAlias, $alias) === 0))) {
                 $covered = true;
                 break;
             }
         }
-        $isConstant = preg_match(self::NUMBER_PATTERN, $normBase) === 1 || preg_match("/^'(?:[^']|'')*'$/u", $normBase) === 1;
         $result = $rawItem;
-        if (!$isAggregate && !$covered && !$isConstant) {
+        if (!$isAggregate && !$covered) {
             $result = $this->wrapExpressionWithMax($rawItem);
             $changed = true;
         }
@@ -588,8 +611,23 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         return [$hasAggregate, $plainColumns, $expressionColumns];
     }
 
-    protected function postgresTableSizeRewrite($schema = 'public')
+    protected function postgresTableSizeRewrite($schema = 'public', ?array $tableNames = null)
     {
+        global $wpdb;
+        $prefix = (isset($wpdb) && is_object($wpdb) && isset($wpdb->prefix)) ? $wpdb->prefix : 'wp_';
+        $names = $tableNames;
+        if (empty($names)) {
+            $names = [];
+            foreach (['comments', 'options', 'posts', 'terms', 'users'] as $suffix) {
+                $names[] = $prefix . $suffix;
+            }
+        }
+        $tables = [];
+        foreach ($names as $name) {
+            $tables[] = "'" . str_replace("'", "''", (string) $name) . "'";
+        }
+        $tableList = implode(', ', $tables);
+        $schema = str_replace("'", "''", $schema);
         return <<<SQL
         SELECT
             C.relname AS "table",
@@ -599,7 +637,7 @@ class SelectSQLRewriter extends AbstractSQLRewriter
         LEFT JOIN pg_namespace N ON (N.oid = C.relnamespace)
         INNER JOIN pg_stat_user_tables S ON (S.relid = C.oid)
         WHERE N.nspname = '$schema' AND
-            C.relname IN ('wp_comments','wp_options','wp_posts','wp_terms','wp_users')
+            C.relname IN ($tableList)
         GROUP BY C.relname, pg_total_relation_size(C.oid), S.n_live_tup
         SQL;
     }

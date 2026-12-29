@@ -30,7 +30,11 @@ class DescribeSQLRewriter extends AbstractSQLRewriter
      */
     public function generatePostgresDescribeTable($tableName, $schema = "public")
     {
-        $tableName = str_replace("'", "''", (string) $tableName);
+        $tableName = trim((string) $tableName, '`"');
+        if (strpos($tableName, '.') !== false) {
+            $tableName = substr($tableName, strrpos($tableName, '.') + 1);
+        }
+        $tableName = str_replace("'", "''", $tableName);
         return <<<SQL
             SELECT
                 a.attname AS "Field",
@@ -45,7 +49,7 @@ class DescribeSQLRewriter extends AbstractSQLRewriter
                     ELSE ''
                 END) AS "Key",
                 pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS "Default",
-                '' AS "Extra"
+                (CASE WHEN pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) LIKE 'nextval(%' THEN 'auto_increment' ELSE '' END) AS "Extra"
             FROM pg_catalog.pg_attribute a
                 LEFT JOIN pg_catalog.pg_attrdef ad ON (a.attrelid = ad.adrelid AND a.attnum = ad.adnum)
                 LEFT JOIN pg_catalog.pg_index i ON (a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey))

@@ -404,9 +404,10 @@ function wpsqli_connect_error()
  */
 function wpsqli_autocommit(&$connection, $mode)
 {
-    // mysqli_autocommit => pg_autocommit (resource $connection, bool $mode): bool
-    // PostgreSQL autocommit behavior is typically managed at the transaction level.
-    pg_query($connection, "SET AUTOCOMMIT TO ON");
+    if ($mode) {
+        return pg_query($connection, 'COMMIT') !== false;
+    }
+    return pg_query($connection, 'BEGIN') !== false;
 }
 
 /**
@@ -526,6 +527,8 @@ function wpsqli_query(&$connection, $query, $result_mode = 0)
 
     // Store the initial SQL query
     $initial = $query;
+    $GLOBALS['pg4wp_conn'] = $connection;
+    $GLOBALS['pg4wp_ins_id'] = null;
     // Rewrite the SQL query for compatibility with Postgres
     $sql = pg4wpRewrite($query);
 
@@ -581,11 +584,11 @@ function pg4wpCacheInsertIdFromResult(&$connection, $sql, $query, $result)
     }
 
     $primaryKey = getPrimaryKeyForTable($connection, $matches[1]);
-    // pg_query() returns false on failure and true for statements without a result set.
-    $row = (false !== $result && true !== $result) ? pg_fetch_assoc($result) : false;
-
-    if (null !== $primaryKey && is_array($row) && isset($row[$primaryKey])) {
-        $GLOBALS['pg4wp_ins_id'] = $row[$primaryKey];
+    if (null !== $primaryKey && false !== $result && true !== $result) {
+        $value = pg_fetch_result($result, 0, $primaryKey);
+        if ($value !== false && $value !== null) {
+            $GLOBALS['pg4wp_ins_id'] = is_numeric($value) ? (int) $value : $value;
+        }
     }
 }
 
@@ -810,18 +813,45 @@ function wpsqli_stmt_errno($stmt)
  */
 function wpsqli_fetch_array($result, $mode = PGSQL_BOTH)
 {
-    // Fetch the next row as an array
     $res = pg_fetch_array($result, null, $mode);
-
-    // Check if the result is an array and trim its values
-    if (is_array($res)) {
-        foreach ($res as $v => $k) {
-            $res[$v] = trim($k);
+    if (!is_array($res)) {
+        return $res;
+    }
+    $fieldCount = pg_num_fields($result);
+    $decodedByName = [];
+    for ($i = 0; $i < $fieldCount; $i++) {
+        $name = pg_field_name($result, $i);
+        $type = pg_field_type($result, $i);
+        if (array_key_exists($i, $res)) {
+            $decodedByName[$name] = pg4wpDecodeValueForPgType($type, $res[$i]);
         }
     }
-
-    // Return the trimmed array or false if there are no more rows
+    for ($i = 0; $i < $fieldCount; $i++) {
+        $name = pg_field_name($result, $i);
+        $value = array_key_exists($name, $decodedByName) ? $decodedByName[$name] : null;
+        if (array_key_exists($i, $res)) {
+            $res[$i] = $value;
+        }
+        if (array_key_exists($name, $res)) {
+            $res[$name] = $value;
+        }
+    }
     return $res;
+}
+
+/**
+ * Decode an associative row from PostgreSQL to MySQL-compatible PHP values.
+ */
+function wpsqli_decode_assoc_row($result, array $row): array
+{
+    $fieldCount = pg_num_fields($result);
+    for ($i = 0; $i < $fieldCount; $i++) {
+        $name = pg_field_name($result, $i);
+        if (array_key_exists($name, $row)) {
+            $row[$name] = pg4wpDecodeValueForPgType(pg_field_type($result, $i), $row[$name]);
+        }
+    }
+    return $row;
 }
 
 /**
@@ -845,7 +875,19 @@ function wpsqli_fetch_array($result, $mode = PGSQL_BOTH)
  */
 function wpsqli_fetch_object($result, $class = "stdClass", $constructor_args = [])
 {
-    return pg_fetch_object($result, null, $class, $constructor_args);
+    $row = pg_fetch_assoc($result);
+    if ($row === false) {
+        return false;
+    }
+    $row = wpsqli_decode_assoc_row($result, $row);
+    if ($class === 'stdClass' || $class === '\\stdClass') {
+        return (object) $row;
+    }
+    $object = new $class(...$constructor_args);
+    foreach ($row as $key => $value) {
+        $object->$key = $value;
+    }
+    return $object;
 }
 
 /**
@@ -865,7 +907,17 @@ function wpsqli_fetch_object($result, $class = "stdClass", $constructor_args = [
  */
 function wpsqli_fetch_row($result): ?array
 {
-    return pg_fetch_row($result);
+    $row = pg_fetch_row($result);
+    if (!is_array($row)) {
+        return $row;
+    }
+    $fieldCount = pg_num_fields($result);
+    for ($i = 0; $i < $fieldCount; $i++) {
+        if (array_key_exists($i, $row)) {
+            $row[$i] = pg4wpDecodeValueForPgType(pg_field_type($result, $i), $row[$i]);
+        }
+    }
+    return $row;
 }
 
 /**
@@ -943,8 +995,10 @@ function wpsqli_num_fields($result)
  */
 function wpsqli_field_count(&$connection)
 {
-    // mysqli_field_count => pg_num_fields (resource $result): int
-    // Use pg_num_fields to get the number of fields (columns) in a result.
+    $result = $GLOBALS['pg4wp_result'] ?? null;
+    if ($result === null || $result === false || $result === true) {
+        return 0;
+    }
     return pg_num_fields($result);
 }
 
@@ -1068,9 +1122,13 @@ function wpsqli_is_resource($object)
  */
 function wpsqli_affected_rows(&$connection)
 {
-    $result = $GLOBALS['pg4wp_result'];
-    // mysqli_affected_rows => pg_affected_rows (resource $result): int
-    // Returns the number of rows affected by INSERT, UPDATE, or DELETE query.
+    $result = $GLOBALS['pg4wp_result'] ?? null;
+    if ($result === null || $result === false) {
+        return -1;
+    }
+    if ($result === true) {
+        return 0;
+    }
     return pg_affected_rows($result);
 }
 
@@ -1129,40 +1187,34 @@ function getPrimarySequenceForTable(&$connection, $table)
  */
 function wpsqli_insert_id(&$connection = null)
 {
-    global $wpdb;
-    $data = null;
-    $sql = '';
-    $ins_field = $GLOBALS['pg4wp_ins_field'];
-    $table = $GLOBALS['pg4wp_ins_table'];
+    $data = 0;
+    $ins_field = $GLOBALS['pg4wp_ins_field'] ?? null;
+    $table = $GLOBALS['pg4wp_ins_table'] ?? null;
 
-    if($GLOBALS['pg4wp_ins_id']) {
-        return $GLOBALS['pg4wp_ins_id'];
-    } elseif(empty($sql)) {
-        $sql = 'NO QUERY';
-        $data = 0;
-    } else {
+    if (!empty($GLOBALS['pg4wp_ins_id'])) {
+        $value = $GLOBALS['pg4wp_ins_id'];
+        return is_numeric($value) ? (int) $value : $value;
+    }
+    if ($connection && $table) {
         $seq = getPrimarySequenceForTable($connection, $table);
-        $lastq = $GLOBALS['pg4wp_last_insert'];
-        // Double quoting is needed to prevent seq from being lowercased automatically
-        $sql = "SELECT CURRVAL('\"$seq\"')";
-        $res = pg_query($connection, $sql);
-        if (false !== $res) {
-            $data = pg_fetch_result($res, 0, 0);
-        } elseif (PG4WP_DEBUG || PG4WP_LOG) {
-            $log = '[' . microtime(true) . "] wpsqli_insert_id() was called with '$table' and '$ins_field'" .
-                    " and returned the error:\n" . pg_last_error($connection) .
-                    "\nFor the query:\n" . $sql .
-                    "\nThe latest INSERT query was :\n'$lastq'\n";
-            error_log($log, 3, PG4WP_LOG . 'pg4wp_errors.log');
+        if ($seq !== null && $seq !== '') {
+            $lastq = $GLOBALS['pg4wp_last_insert'] ?? '';
+            $sql = "SELECT CURRVAL('\"$seq\"')";
+            $res = @pg_query($connection, $sql);
+            if (false !== $res) {
+                $value = pg_fetch_result($res, 0, 0);
+                $data = is_numeric($value) ? (int) $value : $value;
+            } elseif (PG4WP_DEBUG || PG4WP_LOG) {
+                $log = '[' . microtime(true) . "] wpsqli_insert_id() was called with '$table' and '$ins_field'" .
+                        " and returned the error:\n" . pg_last_error($connection) .
+                        "\nFor the query:\n" . $sql .
+                        "\nThe latest INSERT query was :\n'$lastq'\n";
+                error_log($log, 3, PG4WP_LOG . 'pg4wp_errors.log');
+            }
         }
     }
 
-    if (PG4WP_DEBUG && $sql) {
-        error_log('[' . microtime(true) . "] Getting inserted ID for '$table' ('$ins_field') : $sql => $data\n", 3, PG4WP_LOG . 'pg4wp_insertid.log');
-    }
-
     $GLOBALS['pg4wp_conn'] = $connection;
-
     return $data;
 }
 
@@ -1203,9 +1255,7 @@ function wpsqli_set_charset(&$connection, $charset)
  */
 function wpsqli_real_escape_string(&$connection, $string)
 {
-    // mysqli_real_escape_string => pg_escape_string (resource $connection, string $data): string
-    // Escapes a string for safe use in database queries.
-    return pg_escape_string($connection, $string);
+    return pg4wpEscapeMySqlString((string) $string);
 }
 
 /**

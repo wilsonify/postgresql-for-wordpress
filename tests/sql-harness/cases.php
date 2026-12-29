@@ -6,6 +6,7 @@ const WP_TEST_STR_CREATE = 'CREATE TABLE wp_test_str (id int NOT NULL, name varc
 const WP_TEST_STR_INSERT = "INSERT INTO wp_test_str (id, name) VALUES (1, 'Alpha'), (2, 'beta'), (3, 'Gamma123')";
 const WP_TEST_DATES_DROP = 'DROP TABLE IF EXISTS wp_test_dates';
 const WP_TEST_DATES_CREATE = 'CREATE TABLE wp_test_dates (id int NOT NULL, created_at datetime NOT NULL)';
+const WP_TEST_COLS_CREATE = 'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))';
 
 $itemsSetup = [
     "DROP TABLE IF EXISTS wp_test_items",
@@ -36,7 +37,7 @@ return [
         'name' => 'show_full_columns_metadata',
         'setup' => [
             WP_TEST_COLS_DROP,
-            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
+            WP_TEST_COLS_CREATE,
         ],
         'sql' => 'SHOW FULL COLUMNS FROM wp_test_cols',
         'compare' => false,
@@ -46,7 +47,7 @@ return [
         'name' => 'describe_table',
         'setup' => [
             WP_TEST_COLS_DROP,
-            'CREATE TABLE wp_test_cols (id int NOT NULL, name varchar(50) NOT NULL, created_at datetime, PRIMARY KEY (id))',
+            WP_TEST_COLS_CREATE,
         ],
         'sql' => 'DESCRIBE wp_test_cols',
         'compare' => false,
@@ -60,7 +61,7 @@ return [
         ],
         'sql' => "SHOW INDEX FROM wp_test_cols WHERE Key_name = 'PRIMARY'",
         'compare' => false,
-        'expect_pg_column' => ['index' => 3, 'values' => ['PRIMARY']],
+        'expect_pg_column' => ['index' => 2, 'values' => ['PRIMARY']],
     ],
     [
         'name' => 'show_variables_sql_mode',
@@ -644,6 +645,80 @@ return [
         'name' => 'explain_select',
         'setup' => $itemsSetup,
         'sql' => 'EXPLAIN SELECT sku FROM wp_test_items WHERE id = 1',
+        'compare' => false,
+    ],
+    [
+        'name' => 'select_string_math_functions',
+        'setup' => [
+            WP_TEST_STR_DROP,
+            WP_TEST_STR_CREATE,
+            WP_TEST_STR_INSERT,
+        ],
+        'sql' => "SELECT CONCAT(name, '-', id) AS c, CONCAT(name, NULL) AS n, FIND_IN_SET(name, 'Alpha,beta') AS f, LOCATE('ph', name) AS l, DATEDIFF('2024-03-10', '2024-03-01') AS d FROM wp_test_str ORDER BY id",
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_date_arithmetic',
+        'setup' => [
+            WP_TEST_DATES_DROP,
+            WP_TEST_DATES_CREATE,
+            "INSERT INTO wp_test_dates (id, created_at) VALUES (1, '2024-03-15 10:20:30'), (2, '2024-04-01 00:00:00')",
+        ],
+        'sql' => "SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL 2 DAY), '%Y-%m-%d %H:%i:%s') AS a, DATE_FORMAT(DATE_SUB(created_at, INTERVAL 1 MONTH), '%Y-%m-%d %H:%i:%s') AS s, DATEDIFF(created_at, '2024-01-01') AS d FROM wp_test_dates ORDER BY id",
+        'ordered' => true,
+    ],
+    [
+        'name' => 'select_avg_text_and_null',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_avg_text',
+            'CREATE TABLE wp_test_avg_text (n text NULL)',
+            "INSERT INTO wp_test_avg_text (n) VALUES ('2'), ('4'), (NULL), ('abc')",
+        ],
+        'sql' => 'SELECT AVG(n) AS a, SUM(n) AS s, COUNT(n) AS c FROM wp_test_avg_text',
+    ],
+    [
+        'name' => 'update_join_expression',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_upd_child',
+            'DROP TABLE IF EXISTS wp_test_upd_parent',
+            'CREATE TABLE wp_test_upd_parent (id int NOT NULL, val varchar(20) NOT NULL, PRIMARY KEY (id))',
+            'CREATE TABLE wp_test_upd_child (id int NOT NULL, parent_id int NOT NULL, note varchar(20) NOT NULL, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_upd_parent (id, val) VALUES (1, 'a'), (2, 'b')",
+            "INSERT INTO wp_test_upd_child (id, parent_id, note) VALUES (10, 1, 'x'), (11, 2, 'y')",
+        ],
+        'steps' => [
+            "UPDATE wp_test_upd_parent p JOIN wp_test_upd_child c ON c.parent_id = p.id SET p.val = CONCAT(p.val, '-', c.note) WHERE c.id = 10",
+            'SELECT id, val FROM wp_test_upd_parent ORDER BY id',
+        ],
+        'ordered' => true,
+    ],
+    [
+        'name' => 'create_table_like',
+        'setup' => [
+            'DROP TABLE IF EXISTS wp_test_like_dst',
+            'DROP TABLE IF EXISTS wp_test_like_src',
+            'CREATE TABLE wp_test_like_src (id int NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, PRIMARY KEY (id))',
+            "INSERT INTO wp_test_like_src (name) VALUES ('alpha')",
+        ],
+        'steps' => [
+            'CREATE TABLE wp_test_like_dst LIKE wp_test_like_src',
+            'INSERT INTO wp_test_like_dst (name) SELECT name FROM wp_test_like_src',
+            'SELECT name FROM wp_test_like_dst',
+        ],
+    ],
+    [
+        'name' => 'show_columns_like_filter',
+        'setup' => [
+            WP_TEST_COLS_DROP,
+            WP_TEST_COLS_CREATE,
+        ],
+        'sql' => "SHOW COLUMNS FROM wp_test_cols LIKE 'name'",
+        'compare' => false,
+        'expect_pg_rows' => [['name', 'character varying(50)', 'NO', '', 'NULL', '']],
+    ],
+    [
+        'name' => 'set_time_zone_offset',
+        'sql' => "SET time_zone = '+00:00'",
         'compare' => false,
     ],
 ];

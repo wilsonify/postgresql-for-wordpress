@@ -96,6 +96,7 @@ function runMysqlSteps(array $steps): array
 
 function runPg($conn, string $mysqlSql): array
 {
+    $GLOBALS['pg4wp_conn'] = $conn;
     try {
         $rewritten = pg4wpRewrite($mysqlSql);
     } catch (Throwable $e) {
