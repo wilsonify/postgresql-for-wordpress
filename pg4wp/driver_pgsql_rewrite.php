@@ -119,6 +119,8 @@ function createSQLRewriter(string $sql): AbstractSQLRewriter
         $type = str_replace(' ', '', ucwords(str_replace('_', ' ', strtolower($matches[1]))));
         $classMap = [
             'ShowKeys' => 'ShowIndex',
+            'Desc' => 'Describe',
+            'TruncateTable' => 'Truncate',
             'CreateTemporaryTable' => 'CreateTable',
             'DropTemporaryTable' => 'DropTable',
             'StartTransaction' => 'Transaction',

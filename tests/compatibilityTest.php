@@ -45,6 +45,14 @@ final class CompatibilityTest extends TestCase
         $this->assertStringContainsString('EXTRACT(EPOCH FROM CAST(', $sql);
     }
 
+    public function test_truncate_table_and_desc_rewriter_aliases(): void
+    {
+        $truncate = createSQLRewriter('TRUNCATE TABLE `wp_terms`');
+        $this->assertInstanceOf(TruncateSQLRewriter::class, $truncate);
+        $this->assertSame('TRUNCATE TABLE wp_terms RESTART IDENTITY', $truncate->rewrite());
+        $this->assertInstanceOf(DescribeSQLRewriter::class, createSQLRewriter('DESC wp_terms'));
+    }
+
     public function test_double_quoted_mysql_string_literals_are_converted(): void
     {
         $sql = pg4wpRewrite('SELECT "hello", "a""b" FROM wp_test_case WHERE status = "failed"');
