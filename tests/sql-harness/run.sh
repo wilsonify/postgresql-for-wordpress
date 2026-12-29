@@ -49,7 +49,7 @@ start_mysql() {
 }
 
 cleanup() {
-  if [ "${KEEP_HARNESS:-0}" != "1" ]; then
+  if [[ "${KEEP_HARNESS:-0}" != "1" ]]; then
     docker rm -f "$PG_NAME" "$MYSQL_NAME" >/dev/null 2>&1 || true
   fi
 }

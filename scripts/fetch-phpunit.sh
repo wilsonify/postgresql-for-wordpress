@@ -25,10 +25,10 @@ done
 
 mkdir -p "$CACHE" "$(dirname "$DEST")"
 
-if [ ! -f "$PHAR" ] || ! printf '%s  %s\n' "$PHPUNIT_SHA256" "$PHAR" | sha256sum -c - >/dev/null 2>&1; then
+if [[ ! -f "$PHAR" ]] || ! printf '%s  %s\n' "$PHPUNIT_SHA256" "$PHAR" | sha256sum -c - >/dev/null 2>&1; then
   rm -f "$PHAR"
   printf 'Downloading PHPUnit %s\n' "$PHPUNIT_VERSION"
-  curl -fL --retry 3 --retry-delay 2 -o "$PHAR.tmp" "$URL"
+  curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 -o "$PHAR.tmp" "$URL"
   mv "$PHAR.tmp" "$PHAR"
 fi
 
