@@ -572,6 +572,23 @@ function wpsqli_query(&$connection, $query, $result_mode = 0)
  * @param string $query The original SQL statement.
  * @param mixed $result The value returned by pg_query().
  */
+/**
+ * Find a column value in an associative row, tolerating PostgreSQL's
+ * case-folding and PHP's pg_fetch_result() string-field lookup limits.
+ */
+function pg4wpFindRowValueByKey(array $row, string $key)
+{
+    if (array_key_exists($key, $row)) {
+        return $row[$key];
+    }
+    foreach ($row as $name => $value) {
+        if (strcasecmp((string) $name, $key) === 0) {
+            return $value;
+        }
+    }
+    return null;
+}
+
 function pg4wpCacheInsertIdFromResult(&$connection, $sql, $query, $result)
 {
     if (false === strpos($sql, 'INSERT INTO') || false === strpos($sql, 'RETURNING')) {
@@ -585,9 +602,15 @@ function pg4wpCacheInsertIdFromResult(&$connection, $sql, $query, $result)
 
     $primaryKey = getPrimaryKeyForTable($connection, $matches[1]);
     if (null !== $primaryKey && false !== $result && true !== $result) {
-        $value = pg_fetch_result($result, 0, $primaryKey);
-        if ($value !== false && $value !== null) {
-            $GLOBALS['pg4wp_ins_id'] = is_numeric($value) ? (int) $value : $value;
+        $row = pg_fetch_assoc($result);
+        if (function_exists('pg_result_seek')) {
+            pg_result_seek($result, 0);
+        }
+        if (is_array($row)) {
+            $value = pg4wpFindRowValueByKey($row, $primaryKey);
+            if ($value !== null) {
+                $GLOBALS['pg4wp_ins_id'] = is_numeric($value) ? (int) $value : $value;
+            }
         }
     }
 }

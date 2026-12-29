@@ -64,4 +64,12 @@ final class CompatibilityTest extends TestCase
         $sql = pg4wpRewrite("SELECT CASE WHEN (CASE WHEN grp = 'a' THEN 1 ELSE 0 END) THEN 1 ELSE 0 END AS match FROM wp_test_case");
         $this->assertStringContainsString('CASE WHEN CAST(((CASE WHEN CAST((grp = \'a\') AS BOOLEAN)', $sql);
     }
+
+    public function test_insert_id_row_lookup_handles_mixed_case_primary_keys(): void
+    {
+        $row = array('ID' => '42', 'user_login' => 'admin');
+        $this->assertSame('42', pg4wpFindRowValueByKey($row, 'ID'));
+        $this->assertSame('42', pg4wpFindRowValueByKey(array('id' => '42'), 'ID'));
+        $this->assertNull(pg4wpFindRowValueByKey($row, 'missing'));
+    }
 }
