@@ -59,40 +59,27 @@ class SQLRewriteUtils
         $depth = 0;
         $len = strlen($sql);
         $i = 0;
-
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $buffer .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind !== 'code') {
+                $buffer .= $text;
+                $i = $next;
                 continue;
             }
-
-            $char = $sql[$i];
-            if (in_array($char, self::QUOTE_CHARS, true)) {
-                $end = self::findQuoteEnd($sql, $i);
-                $buffer .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-
-            if ($char === '(') {
+            if ($text === '(') {
                 $depth++;
-            } elseif ($char === ')') {
+            } elseif ($text === ')') {
                 $depth--;
             }
-
-            if ($char === $delimiter && $depth === 0) {
+            if ($text === $delimiter && $depth === 0) {
                 $parts[] = $buffer;
                 $buffer = '';
             } else {
-                $buffer .= $char;
+                $buffer .= $text;
             }
-            $i++;
+            $i = $next;
         }
-
         $parts[] = $buffer;
-
         return $parts;
     }
 
@@ -105,34 +92,9 @@ class SQLRewriteUtils
         $needle = strtoupper($rawKeyword);
         $needleLen = strlen($needle);
         $isWord = (bool) preg_match('/^\w+$/', $rawKeyword);
-        $depth = 0;
-        $len = strlen($sql);
-        $i = $offset;
-
-        while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $i = $commentEnd;
-                continue;
-            }
-
-            $char = $sql[$i];
-            if (in_array($char, self::QUOTE_CHARS, true)) {
-                $i = self::findQuoteEnd($sql, $i);
-                continue;
-            }
-
-            if ($char === '(') {
-                $depth++;
-            } elseif ($char === ')') {
-                $depth--;
-            } elseif ($depth === 0 && self::matchesKeywordAt($sql, $i, $needle, $needleLen, $isWord)) {
-                return $i;
-            }
-            $i++;
-        }
-
-        return null;
+        return self::scanTopLevel($sql, $offset, static function (string $sql, int $i, int $depth) use ($needle, $needleLen, $isWord): ?int {
+            return $depth === 0 && self::matchesKeywordAt($sql, $i, $needle, $needleLen, $isWord) ? $i : null;
+        });
     }
 
     /**
@@ -142,39 +104,19 @@ class SQLRewriteUtils
      */
     public static function findTopLevelPatternPosition(string $sql, string $pattern, int $offset = 0): ?array
     {
-        $depth = 0;
-        $len = strlen($sql);
-        $i = $offset;
-        while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $i = $commentEnd;
-                continue;
+        return self::scanTopLevel($sql, $offset, static function (string $sql, int $i, int $depth, int $len) use ($pattern): ?array {
+            if ($depth !== 0 || preg_match('/\G' . $pattern . '/i', $sql, $matches, 0, $i) !== 1) {
+                return null;
             }
-            $char = $sql[$i];
-            if (in_array($char, self::QUOTE_CHARS, true)) {
-                $i = self::findQuoteEnd($sql, $i);
-                continue;
-            }
-            if ($char === '(') {
-                $depth++;
-            } elseif ($char === ')') {
-                $depth--;
-            } elseif ($depth === 0 && preg_match('/\G' . $pattern . '/i', $sql, $matches, 0, $i) === 1) {
-                $before = $i > 0 ? $sql[$i - 1] : '';
-                $afterPos = $i + strlen($matches[0]);
-                $after = $afterPos < $len ? $sql[$afterPos] : '';
-                $first = $matches[0][0] ?? '';
-                $last = $matches[0][strlen($matches[0]) - 1] ?? '';
-                $beforeOk = !preg_match(self::WORD_CHAR_PATTERN, $first) || $before === '' || !preg_match(self::WORD_CHAR_PATTERN, $before);
-                $afterOk = !preg_match(self::WORD_CHAR_PATTERN, $last) || $after === '' || !preg_match(self::WORD_CHAR_PATTERN, $after);
-                if ($beforeOk && $afterOk) {
-                    return [$i, strlen($matches[0])];
-                }
-            }
-            $i++;
-        }
-        return null;
+            $before = $i > 0 ? $sql[$i - 1] : '';
+            $afterPos = $i + strlen($matches[0]);
+            $after = $afterPos < $len ? $sql[$afterPos] : '';
+            $first = $matches[0][0] ?? '';
+            $last = $matches[0][strlen($matches[0]) - 1] ?? '';
+            $beforeOk = !preg_match(self::WORD_CHAR_PATTERN, $first) || $before === '' || !preg_match(self::WORD_CHAR_PATTERN, $before);
+            $afterOk = !preg_match(self::WORD_CHAR_PATTERN, $last) || $after === '' || !preg_match(self::WORD_CHAR_PATTERN, $after);
+            return $beforeOk && $afterOk ? [$i, strlen($matches[0])] : null;
+        });
     }
 
     /**
@@ -193,26 +135,16 @@ class SQLRewriteUtils
         $needleLen = strlen($needle);
         $isWord = (bool) preg_match('/^\w+$/', $rawKeyword);
         $i = 0;
-
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $buffer .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind !== 'code') {
+                $buffer .= $text;
+                $i = $next;
                 continue;
             }
-
-            $char = $sql[$i];
-            if (in_array($char, self::QUOTE_CHARS, true)) {
-                $end = self::findQuoteEnd($sql, $i);
-                $buffer .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-
-            if ($char === '(') {
+            if ($text === '(') {
                 $depth++;
-            } elseif ($char === ')') {
+            } elseif ($text === ')') {
                 $depth--;
             } elseif ($depth === 0 && self::matchesKeywordAt($sql, $i, $needle, $needleLen, $isWord)) {
                 $parts[] = rtrim($buffer);
@@ -220,13 +152,10 @@ class SQLRewriteUtils
                 $i += $needleLen;
                 continue;
             }
-
-            $buffer .= $char;
-            $i++;
+            $buffer .= $text;
+            $i = $next;
         }
-
         $parts[] = ltrim($buffer);
-
         return $parts;
     }
 
@@ -482,20 +411,13 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i, ["'", '"']);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if ($char === "'" || $char === '"') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            if ($char === '`') {
+            if ($text === '`') {
                 $end = self::findQuoteEnd($sql, $i);
                 $inner = substr($sql, $i + 1, max(0, $end - $i - 2));
                 $inner = str_replace('``', '`', $inner);
@@ -503,8 +425,8 @@ class SQLRewriteUtils
                 $i = $end;
                 continue;
             }
-            $out .= $char;
-            $i++;
+            $out .= $text;
+            $i = $next;
         }
         return $out;
     }
@@ -518,20 +440,13 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i, ["'", '"']);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if ($char === "'" || $char === '"') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            if ($char === '`') {
+            if ($text === '`') {
                 $end = self::findQuoteEnd($sql, $i);
                 $inner = substr($sql, $i + 1, max(0, $end - $i - 2));
                 $inner = str_replace('``', '`', $inner);
@@ -539,8 +454,8 @@ class SQLRewriteUtils
                 $i = $end;
                 continue;
             }
-            $out .= $char;
-            $i++;
+            $out .= $text;
+            $i = $next;
         }
         return $out;
     }
@@ -555,17 +470,10 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
-                continue;
-            }
-            $char = $sql[$i];
-            if ($char === "'" || $char === '"') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i, ["'", '"']);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
             $chunkStart = $i;
@@ -595,30 +503,19 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            if (preg_match('/[A-Za-z_]/', $char)) {
-                $start = $i;
-                while ($i < $len && preg_match('/\w/', $sql[$i])) {
-                    $i++;
-                }
-                $token = substr($sql, $start, $i - $start);
+            if (preg_match('/[A-Za-z_]/', $text)) {
+                [$token, $i] = self::readWordAt($sql, $i);
                 $out .= preg_match('/^(?:\w*_)?ID$/', $token) ? '"' . $token . '"' : $token;
                 continue;
             }
-            $out .= $char;
-            $i++;
+            $out .= $text;
+            $i = $next;
         }
         return $out;
     }
@@ -637,33 +534,7 @@ class SQLRewriteUtils
         if ($start >= $len || $sql[$start] !== "'") {
             return null;
         }
-        $decoded = '';
-        $i = $start + 1;
-        while ($i < $len) {
-            $char = $sql[$i];
-            if ($char === '\\') {
-                if ($i + 1 >= $len) {
-                    $decoded .= '\\';
-                    $i++;
-                    continue;
-                }
-                $next = $sql[$i + 1];
-                $decoded .= self::LITERAL_ESCAPES[$next] ?? ('\\' . $next);
-                $i += 2;
-                continue;
-            }
-            if ($char === "'") {
-                if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                    $decoded .= "'";
-                    $i += 2;
-                    continue;
-                }
-                return [$decoded, $i + 1];
-            }
-            $decoded .= $char;
-            $i++;
-        }
-        return null;
+        return self::parseQuotedLiteralAt($sql, $start);
     }
 
     /**
@@ -684,10 +555,10 @@ class SQLRewriteUtils
                 continue;
             }
             $char = $sql[$i];
-            if ($char === "'" || $char === '`') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i, ["'", '`']);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
             if ($char === '"') {
@@ -766,34 +637,7 @@ class SQLRewriteUtils
      */
     private static function parseDoubleQuotedLiteralAt(string $sql, int $start): ?array
     {
-        $len = strlen($sql);
-        $decoded = '';
-        $i = $start + 1;
-        while ($i < $len) {
-            $char = $sql[$i];
-            if ($char === '\\') {
-                if ($i + 1 >= $len) {
-                    $decoded .= '\\';
-                    $i++;
-                    continue;
-                }
-                $next = $sql[$i + 1];
-                $decoded .= self::LITERAL_ESCAPES[$next] ?? ('\\' . $next);
-                $i += 2;
-                continue;
-            }
-            if ($char === '"') {
-                if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                    $decoded .= '"';
-                    $i += 2;
-                    continue;
-                }
-                return [$decoded, $i + 1];
-            }
-            $decoded .= $char;
-            $i++;
-        }
-        return null;
+        return self::parseQuotedLiteralAt($sql, $start);
     }
 
     /**
@@ -805,39 +649,32 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                if ($sql[$i] === '#') {
-                    $body = substr($sql, $i + 1, $commentEnd - $i - 1);
-                    $out .= '--' . $body;
-                } else {
-                    $out .= substr($sql, $i, $commentEnd - $i);
-                }
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind === 'comment') {
+                $out .= str_starts_with($text, '#') ? '--' . substr($text, 1) : $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if ($char === "'") {
-                $parsed = self::parseStringLiteralAt($sql, $i);
-                if ($parsed === null) {
-                    $out .= $char;
-                    $i++;
+            if ($kind === 'quote') {
+                if ($text[0] === "'") {
+                    $parsed = self::parseStringLiteralAt($sql, $i);
+                    if ($parsed === null) {
+                        $out .= $text;
+                        $i = $next;
+                        continue;
+                    }
+                    [$decoded, $end] = $parsed;
+                    $decoded = str_replace("\0", PG4WP_NUL_SENTINEL, $decoded);
+                    $out .= "'" . str_replace("'", "''", $decoded) . "'";
+                    $i = $end;
                     continue;
                 }
-                [$decoded, $end] = $parsed;
-                $decoded = str_replace("\0", PG4WP_NUL_SENTINEL, $decoded);
-                $out .= "'" . str_replace("'", "''", $decoded) . "'";
-                $i = $end;
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            if ($char === '"' || $char === '`') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            $out .= $char;
-            $i++;
+            $out .= $text;
+            $i = $next;
         }
         return str_replace("\0", PG4WP_NUL_SENTINEL, $out);
     }
@@ -853,29 +690,18 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind !== 'code') {
                 if ($code !== '') {
                     $out .= $transform($code);
                     $code = '';
                 }
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if (in_array($char, self::QUOTE_CHARS, true)) {
-                if ($code !== '') {
-                    $out .= $transform($code);
-                    $code = '';
-                }
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            $code .= $char;
-            $i++;
+            $code .= $text;
+            $i = $next;
         }
         if ($code !== '') {
             $out .= $transform($code);
@@ -892,25 +718,14 @@ class SQLRewriteUtils
         $len = strlen($sql);
         $i = 0;
         while ($i < $len) {
-            $commentEnd = self::commentEndAt($sql, $i);
-            if ($commentEnd !== null) {
-                $out .= substr($sql, $i, $commentEnd - $i);
-                $i = $commentEnd;
+            [$kind, $text, $next] = self::nextSqlToken($sql, $i);
+            if ($kind !== 'code') {
+                $out .= $text;
+                $i = $next;
                 continue;
             }
-            $char = $sql[$i];
-            if ($char === "'" || $char === '"' || $char === '`') {
-                $end = self::findQuoteEnd($sql, $i);
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-                continue;
-            }
-            if (preg_match('/[A-Za-z_]/', $char)) {
-                $start = $i;
-                while ($i < $len && preg_match('/\w/', $sql[$i])) {
-                    $i++;
-                }
-                $word = substr($sql, $start, $i - $start);
+            if (preg_match('/[A-Za-z_]/', $text)) {
+                [$word, $i] = self::readWordAt($sql, $i);
                 if (strcasecmp($word, 'BINARY') !== 0) {
                     $out .= $word;
                     continue;
@@ -932,8 +747,8 @@ class SQLRewriteUtils
                 $i = $j + strlen($operand);
                 continue;
             }
-            $out .= $char;
-            $i++;
+            $out .= $text;
+            $i = $next;
         }
         return $out;
     }
@@ -985,6 +800,146 @@ class SQLRewriteUtils
                 return $i;
             }
             $i++;
+        }
+        return null;
+    }
+
+    /**
+     * @param string[]|null $quotes
+     * @return array{0:string,1:string,2:int} Kind, text and next offset.
+     */
+    private static function nextSqlToken(string $sql, int $i, ?array $quotes = null): array
+    {
+        $commentEnd = self::commentEndAt($sql, $i);
+        if ($commentEnd !== null) {
+            return ['comment', substr($sql, $i, $commentEnd - $i), $commentEnd];
+        }
+        $char = $sql[$i];
+        if (in_array($char, $quotes ?? self::QUOTE_CHARS, true)) {
+            $end = self::findQuoteEnd($sql, $i);
+            return ['quote', substr($sql, $i, $end - $i), $end];
+        }
+        return ['code', $char, $i + 1];
+    }
+
+    private static function scanTopLevel(string $sql, int $offset, callable $visit): mixed
+    {
+        $depth = 0;
+        $len = strlen($sql);
+        $i = $offset;
+        while ($i < $len) {
+            $commentEnd = self::commentEndAt($sql, $i);
+            if ($commentEnd !== null) {
+                $i = $commentEnd;
+                continue;
+            }
+            $char = $sql[$i];
+            if (in_array($char, self::QUOTE_CHARS, true)) {
+                $i = self::findQuoteEnd($sql, $i);
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+            } elseif ($char === ')') {
+                $depth--;
+            } else {
+                $result = $visit($sql, $i, $depth, $len);
+                if ($result !== null) {
+                    return $result;
+                }
+            }
+            $i++;
+        }
+        return null;
+    }
+
+    /**
+     * @return array{0:string,1:int}
+     */
+    private static function readWordAt(string $sql, int $i): array
+    {
+        $len = strlen($sql);
+        $start = $i;
+        while ($i < $len && preg_match('/\w/', $sql[$i])) {
+            $i++;
+        }
+        return [substr($sql, $start, $i - $start), $i];
+    }
+
+    /**
+     * @return array{0:string,1:int}|null
+     */
+    private static function parseQuotedLiteralAt(string $sql, int $start): ?array
+    {
+        $len = strlen($sql);
+        $quote = $sql[$start];
+        $decoded = '';
+        $i = $start + 1;
+        while ($i < $len) {
+            $char = $sql[$i];
+            if ($char === '\\') {
+                if ($i + 1 >= $len) {
+                    $decoded .= '\\';
+                    $i++;
+                    continue;
+                }
+                $next = $sql[$i + 1];
+                $decoded .= self::LITERAL_ESCAPES[$next] ?? ('\\' . $next);
+                $i += 2;
+                continue;
+            }
+            if ($char === $quote) {
+                if ($i + 1 < $len && $sql[$i + 1] === $quote) {
+                    $decoded .= $quote;
+                    $i += 2;
+                    continue;
+                }
+                return [$decoded, $i + 1];
+            }
+            $decoded .= $char;
+            $i++;
+        }
+        return null;
+    }
+
+    /**
+     * @param string[] $stopWords
+     * @return array{0:string,1:?string}
+     */
+    public static function parseTableDeclaration(string $declaration, array $stopWords): array
+    {
+        $declaration = trim($declaration);
+        if ($declaration === '') {
+            return ['', null];
+        }
+        if (!preg_match('/^([`"\w.]+)(?:\s+(?:AS\s+)?([`"\w]+))?$/i', $declaration, $m)) {
+            return [trim($declaration, "`\"'"), null];
+        }
+        $table = trim($m[1], "`\"'");
+        $alias = isset($m[2]) ? trim($m[2], "`\"'") : null;
+        if ($alias !== null && in_array(strtoupper($alias), $stopWords, true)) {
+            $alias = null;
+        }
+        return [$table, $alias];
+    }
+
+    /**
+     * @return array{limit:int,offset:int}|null
+     */
+    public static function parseLimit(?string $limit): ?array
+    {
+        if ($limit === null || trim($limit) === '') {
+            return null;
+        }
+        $limit = trim($limit, " \t\n\r;");
+        if (preg_match('/^(\d+)\s*,\s*(\d+)$/', $limit, $m)) {
+            return ['offset' => (int) $m[1], 'limit' => (int) $m[2]];
+        }
+        if (preg_match('/^(\d+)\s+OFFSET\s+(\d+)$/i', $limit, $m)) {
+            return ['offset' => (int) $m[2], 'limit' => (int) $m[1]];
+        }
+        if (preg_match('/^(\d+)$/', $limit, $m)) {
+            return ['offset' => 0, 'limit' => (int) $m[1]];
         }
         return null;
     }

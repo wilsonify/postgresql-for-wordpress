@@ -32,8 +32,7 @@ mkdir -p "$CACHE"
 if [[ ! -f "$TARBALL" ]] || ! printf '%s  %s\n' "$WORDPRESS_TARBALL_SHA256" "$TARBALL" | sha256sum -c - >/dev/null 2>&1; then
   rm -f "$TARBALL"
   printf 'Downloading WordPress %s\n' "$WORDPRESS_VERSION"
-  curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 -o "$TARBALL.tmp" "$URL"
-  mv "$TARBALL.tmp" "$TARBALL"
+  download_file "$URL" "$TARBALL"
 fi
 
 printf '%s  %s\n' "$WORDPRESS_TARBALL_SHA256" "$TARBALL" | sha256sum -c -

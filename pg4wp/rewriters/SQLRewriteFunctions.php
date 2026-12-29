@@ -92,35 +92,22 @@ class SQLRewriteFunctions
         return $sql;
     }
 
+    private static function applySingleArgFunction(string $sql, string $function, callable $render): string
+    {
+        return SQLRewriteUtils::rewriteFunctionCalls($sql, $function, static function (array $args) use ($render): ?string {
+            if (count($args) !== 1) {
+                return null;
+            }
+            return $render(trim($args[0]));
+        });
+    }
+
     private static function rewriteNamedDateFunctions(string $sql): string
     {
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DAYOFWEEK', static function (array $args): ?string {
-            if (count($args) !== 1) {
-                return null;
-            }
-            return '(EXTRACT(DOW FROM ' . trim($args[0]) . ')::integer + 1)';
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'MONTHNAME', static function (array $args): ?string {
-            if (count($args) !== 1) {
-                return null;
-            }
-            return "trim(to_char(" . trim($args[0]) . ", 'Month'))";
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'DAYNAME', static function (array $args): ?string {
-            if (count($args) !== 1) {
-                return null;
-            }
-            return "trim(to_char(" . trim($args[0]) . ", 'Day'))";
-        });
-
-        return SQLRewriteUtils::rewriteFunctionCalls($sql, 'DATE', static function (array $args): ?string {
-            if (count($args) !== 1) {
-                return null;
-            }
-            return self::CAST_PREFIX . trim($args[0]) . ' AS date)';
-        });
+        $sql = self::applySingleArgFunction($sql, 'DAYOFWEEK', static fn(string $arg): string => '(EXTRACT(DOW FROM ' . $arg . ')::integer + 1)');
+        $sql = self::applySingleArgFunction($sql, 'MONTHNAME', static fn(string $arg): string => "trim(to_char(" . $arg . ", 'Month'))");
+        $sql = self::applySingleArgFunction($sql, 'DAYNAME', static fn(string $arg): string => "trim(to_char(" . $arg . ", 'Day'))");
+        return self::applySingleArgFunction($sql, 'DATE', static fn(string $arg): string => self::CAST_PREFIX . $arg . ' AS date)');
     }
 
     private static function rewriteDateArithmetic(string $sql): string
@@ -196,47 +183,36 @@ class SQLRewriteFunctions
         });
     }
 
+    private static function applyTimestampFunction(string $sql, string $function, string $suffix = ''): string
+    {
+        return SQLRewriteUtils::rewriteFunctionCalls($sql, $function, static function (array $args) use ($suffix): ?string {
+            if (self::isEmptyArgs($args)) {
+                return 'CURRENT_TIMESTAMP' . $suffix;
+            }
+            if (count($args) === 1 && preg_match('/^\d+$/', trim($args[0])) === 1) {
+                return 'CURRENT_TIMESTAMP(' . trim($args[0]) . ')' . $suffix;
+            }
+            return null;
+        });
+    }
+
     private static function rewriteClockFunctions(string $sql): string
     {
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'NOW', static function (array $args): ?string {
-            if (self::isEmptyArgs($args)) {
-                return 'CURRENT_TIMESTAMP';
-            }
-            if (count($args) === 1 && preg_match('/^\d+$/', trim($args[0])) === 1) {
-                return 'CURRENT_TIMESTAMP(' . trim($args[0]) . ')';
-            }
-            return null;
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'CURDATE', static function (array $args): ?string {
-            return self::isEmptyArgs($args) ? 'CURRENT_DATE' : null;
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'CURTIME', static function (array $args): ?string {
-            return self::isEmptyArgs($args) ? 'CURRENT_TIME' : null;
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'SYSDATE', static function (array $args): ?string {
-            return self::isEmptyArgs($args) ? 'CURRENT_TIMESTAMP' : null;
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'UTC_TIMESTAMP', static function (array $args): ?string {
-            if (self::isEmptyArgs($args)) {
-                return "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'";
-            }
-            if (count($args) === 1 && preg_match('/^\d+$/', trim($args[0])) === 1) {
-                return "CURRENT_TIMESTAMP(" . trim($args[0]) . ") AT TIME ZONE 'UTC'";
-            }
-            return null;
-        });
-
-        $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, 'UTC_DATE', static function (array $args): ?string {
-            return self::isEmptyArgs($args) ? "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date" : null;
-        });
-
-        return SQLRewriteUtils::rewriteFunctionCalls($sql, 'UTC_TIME', static function (array $args): ?string {
-            return self::isEmptyArgs($args) ? "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::time" : null;
-        });
+        $sql = self::applyTimestampFunction($sql, 'NOW');
+        $sql = self::applyTimestampFunction($sql, 'UTC_TIMESTAMP', " AT TIME ZONE 'UTC'");
+        $simple = [
+            'CURDATE' => 'CURRENT_DATE',
+            'CURTIME' => 'CURRENT_TIME',
+            'SYSDATE' => 'CURRENT_TIMESTAMP',
+            'UTC_DATE' => "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date",
+            'UTC_TIME' => "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::time",
+        ];
+        foreach ($simple as $mysqlFunc => $pgExpr) {
+            $sql = SQLRewriteUtils::rewriteFunctionCalls($sql, $mysqlFunc, static function (array $args) use ($pgExpr): ?string {
+                return self::isEmptyArgs($args) ? $pgExpr : null;
+            });
+        }
+        return $sql;
     }
 
     private static function rewriteDateFormatFunctions(string $sql): string

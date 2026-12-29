@@ -234,39 +234,11 @@ class DeleteSQLRewriter extends AbstractSQLRewriter
      */
     private function parseTableDeclaration(string $declaration): array
     {
-        $declaration = trim($declaration);
-        if ($declaration === '') {
-            return ['', null];
-        }
-        if (!preg_match('/^([`"\w.]+)(?:\s+(?:AS\s+)?([`"\w]+))?$/i', $declaration, $m)) {
-            return [trim($declaration, "`\"'"), null];
-        }
-        $table = trim($m[1], "`\"'");
-        $alias = isset($m[2]) ? trim($m[2], "`\"'") : null;
-        if ($alias !== null && in_array(strtoupper($alias), ['WHERE', 'ORDER', 'LIMIT', 'USING'], true)) {
-            $alias = null;
-        }
-        return [$table, $alias];
+        return SQLRewriteUtils::parseTableDeclaration($declaration, ['WHERE', 'ORDER', 'LIMIT', 'USING']);
     }
 
-    /**
-     * @return array{limit:int,offset:int}|null
-     */
     private function parseLimit(?string $limit): ?array
     {
-        if ($limit === null || trim($limit) === '') {
-            return null;
-        }
-        $limit = rtrim(trim($limit), ';');
-        if (preg_match('/^(\d+)\s*,\s*(\d+)$/', $limit, $m)) {
-            return ['offset' => (int) $m[1], 'limit' => (int) $m[2]];
-        }
-        if (preg_match('/^(\d+)\s+OFFSET\s+(\d+)$/i', $limit, $m)) {
-            return ['offset' => (int) $m[2], 'limit' => (int) $m[1]];
-        }
-        if (preg_match('/^(\d+)$/', $limit, $m)) {
-            return ['offset' => 0, 'limit' => (int) $m[1]];
-        }
-        return null;
+        return SQLRewriteUtils::parseLimit($limit);
     }
 }
