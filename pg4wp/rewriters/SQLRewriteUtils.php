@@ -744,18 +744,17 @@ class SQLRewriteUtils
         if (in_array($prevWord, $identifierKeywords, true)) {
             return false;
         }
-        if ($prevChar === '(' || $prevChar === ',') {
-            if (preg_match_all('/[A-Za-z_]\w*/', $before, $words) > 0) {
-                $allWords = array_map('strtolower', $words[0]);
-                for ($index = count($allWords) - 1; $index >= 0; $index--) {
-                    $word = $allWords[$index];
-                    if ($word === 'values') {
-                        return true;
-                    }
-                    if (in_array($word, $identifierKeywords, true)
-                        || in_array($word, ['unique', 'primary', 'insert', 'constraint'], true)) {
-                        return false;
-                    }
+        if (($prevChar === '(' || $prevChar === ',')
+            && preg_match_all('/[A-Za-z_]\w*/', $before, $words) > 0) {
+            $allWords = array_map('strtolower', $words[0]);
+            for ($index = count($allWords) - 1; $index >= 0; $index--) {
+                $word = $allWords[$index];
+                if ($word === 'values') {
+                    return true;
+                }
+                if (in_array($word, $identifierKeywords, true)
+                    || in_array($word, ['unique', 'primary', 'insert', 'constraint'], true)) {
+                    return false;
                 }
             }
         }
