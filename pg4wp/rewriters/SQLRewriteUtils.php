@@ -407,34 +407,18 @@ class SQLRewriteUtils
      */
     public static function cleanBacktickIdentifiers(string $sql): string
     {
-        $out = '';
-        $len = strlen($sql);
-        $i = 0;
-        while ($i < $len) {
-            [$kind, $text, $next] = self::nextSqlToken($sql, $i, ["'", '"']);
-            if ($kind !== 'code') {
-                $out .= $text;
-                $i = $next;
-                continue;
-            }
-            if ($text === '`') {
-                $end = self::findQuoteEnd($sql, $i);
-                $inner = substr($sql, $i + 1, max(0, $end - $i - 2));
-                $inner = str_replace('``', '`', $inner);
-                $out .= self::formatIdentifier($inner, false);
-                $i = $end;
-                continue;
-            }
-            $out .= $text;
-            $i = $next;
-        }
-        return $out;
+        return self::transformBackticks($sql, false);
     }
 
     /**
      * Convert every backtick-quoted identifier to a quoted PostgreSQL identifier.
      */
     public static function convertBackticksToQuotes(string $sql): string
+    {
+        return self::transformBackticks($sql, true);
+    }
+
+    private static function transformBackticks(string $sql, bool $alwaysQuote): string
     {
         $out = '';
         $len = strlen($sql);
@@ -450,7 +434,9 @@ class SQLRewriteUtils
                 $end = self::findQuoteEnd($sql, $i);
                 $inner = substr($sql, $i + 1, max(0, $end - $i - 2));
                 $inner = str_replace('``', '`', $inner);
-                $out .= '"' . str_replace('"', '""', $inner) . '"';
+                $out .= $alwaysQuote
+                    ? '"' . str_replace('"', '""', $inner) . '"'
+                    : self::formatIdentifier($inner, false);
                 $i = $end;
                 continue;
             }
